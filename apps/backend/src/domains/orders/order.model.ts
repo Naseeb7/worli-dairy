@@ -1,0 +1,30 @@
+import mongoose, { type InferSchemaType } from "mongoose";
+
+const orderLineSchema = new mongoose.Schema({
+  subscriptionId: { type: mongoose.Schema.Types.ObjectId, ref: "Subscription", required: true },
+  productId: { type: mongoose.Schema.Types.ObjectId, ref: "Product", required: true },
+  productName: { type: String, required: true },
+  productQuantity: { type: Number, required: true, min: 1 },
+  productUnit: { type: String, required: true },
+  subscriptionQuantity: { type: Number, required: true, min: 1 },
+  unitPricePaise: { type: Number, required: true, min: 1, validate: Number.isSafeInteger },
+  lineTotalPaise: { type: Number, required: true, min: 1, validate: Number.isSafeInteger },
+}, { _id: false });
+
+const orderSchema = new mongoose.Schema({
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+  deliveryDate: { type: String, required: true, match: /^\d{4}-\d{2}-\d{2}$/ },
+  generationRunId: { type: mongoose.Schema.Types.ObjectId, ref: "OrderGenerationRun", required: true },
+  items: { type: [orderLineSchema], required: true, validate: (items: unknown[]) => items.length > 0 },
+  totalAmountPaise: { type: Number, required: true, min: 1, validate: Number.isSafeInteger },
+  status: { type: String, enum: ["scheduled", "cancelled"], default: "scheduled", required: true },
+  cancelledAt: { type: Date },
+  cancelledBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+}, { timestamps: true });
+
+orderSchema.index({ userId: 1, deliveryDate: 1 }, { unique: true });
+orderSchema.index({ deliveryDate: 1, status: 1 });
+orderSchema.index({ generationRunId: 1 });
+
+export type OrderRecord = InferSchemaType<typeof orderSchema>;
+export const Order = mongoose.models.Order || mongoose.model("Order", orderSchema);

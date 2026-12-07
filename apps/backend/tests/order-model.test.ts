@@ -1,0 +1,75 @@
+import mongoose from "mongoose";
+import { Order } from "../src/domains/orders/order.model";
+import { OrderGenerationItem, OrderGenerationRun } from "../src/domains/orders/order-generation.model";
+
+const objectId = () => new mongoose.Types.ObjectId();
+
+describe("Order persistence models", () => {
+  it("validates a scheduled order with immutable product and price snapshots", async () => {
+    const order = new Order({
+      userId: objectId(),
+      deliveryDate: "2026-12-09",
+      generationRunId: objectId(),
+      items: [{
+        subscriptionId: objectId(),
+        productId: objectId(),
+        productName: "Whole Milk",
+        productQuantity: 1,
+        productUnit: "L",
+        subscriptionQuantity: 2,
+        unitPricePaise: 6800,
+        lineTotalPaise: 13600,
+      }],
+      totalAmountPaise: 13600,
+    });
+
+    await expect(order.validate()).resolves.toBeUndefined();
+    expect(order.status).toBe("scheduled");
+    expect(order.items[0]).toMatchObject({ productName: "Whole Milk", unitPricePaise: 6800, lineTotalPaise: 13600 });
+  });
+
+  it("rejects empty orders, invalid business dates, and unsafe monetary values", async () => {
+    const base = {
+      userId: objectId(),
+      deliveryDate: "2026-12-09",
+      generationRunId: objectId(),
+      items: [{
+        subscriptionId: objectId(), productId: objectId(), productName: "Milk", productQuantity: 1,
+        productUnit: "L", subscriptionQuantity: 1, unitPricePaise: 10, lineTotalPaise: 10,
+      }],
+      totalAmountPaise: 10,
+    };
+    await expect(new Order({ ...base, items: [] }).validate()).rejects.toThrow();
+    await expect(new Order({ ...base, deliveryDate: "2026-2-09" }).validate()).rejects.toThrow();
+    await expect(new Order({ ...base, totalAmountPaise: Number.MAX_SAFE_INTEGER + 1 }).validate()).rejects.toThrow();
+  });
+
+  it("declares database uniqueness for customer-day orders and run/customer results", () => {
+    expect(Order.schema.indexes()).toContainEqual([
+      { userId: 1, deliveryDate: 1 }, { unique: true },
+    ]);
+    expect(OrderGenerationRun.schema.indexes()).toContainEqual([
+      { businessDate: 1 }, { unique: true },
+    ]);
+    expect(OrderGenerationItem.schema.indexes()).toContainEqual([
+      { runId: 1, userId: 1 }, { unique: true },
+    ]);
+  });
+
+  it("defaults a generation run to running and keeps cutoff balance snapshots on customer results", async () => {
+    const cutoffAt = new Date("2026-12-08T14:30:00.000Z");
+    const run = new OrderGenerationRun({ businessDate: "2026-12-09", cutoffAt });
+    const item = new OrderGenerationItem({
+      runId: objectId(),
+      userId: objectId(),
+      walletBalancePaiseAtCutoff: 850,
+      walletEligibleAtCutoff: true,
+    });
+
+    await expect(run.validate()).resolves.toBeUndefined();
+    await expect(item.validate()).resolves.toBeUndefined();
+    expect(run.status).toBe("running");
+    expect(item.walletBalancePaiseAtCutoff).toBe(850);
+    expect(item.walletEligibleAtCutoff).toBe(true);
+  });
+});

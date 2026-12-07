@@ -1,0 +1,46 @@
+import mongoose, { type InferSchemaType } from "mongoose";
+
+const generationRunSchema = new mongoose.Schema({
+  businessDate: { type: String, required: true, match: /^\d{4}-\d{2}-\d{2}$/ },
+  cutoffAt: { type: Date, required: true },
+  status: { type: String, enum: ["running", "completed", "failed_requires_admin_attention"], required: true, default: "running" },
+  attemptCount: { type: Number, required: true, default: 0, min: 0, validate: Number.isSafeInteger },
+  lastAttemptAt: { type: Date },
+  completedAt: { type: Date },
+  failureSummary: { type: String },
+  leaseToken: { type: String },
+  leaseUntil: { type: Date },
+}, { timestamps: true });
+
+generationRunSchema.index({ businessDate: 1 }, { unique: true });
+generationRunSchema.index({ status: 1, leaseUntil: 1 });
+
+const subscriptionResultSchema = new mongoose.Schema({
+  subscriptionId: { type: mongoose.Schema.Types.ObjectId, ref: "Subscription", required: true },
+  productId: { type: mongoose.Schema.Types.ObjectId, ref: "Product" },
+  outcome: { type: String, enum: ["included", "skipped", "failed"], required: true },
+  reason: { type: String },
+}, { _id: false });
+
+const generationItemSchema = new mongoose.Schema({
+  runId: { type: mongoose.Schema.Types.ObjectId, ref: "OrderGenerationRun", required: true },
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+  status: { type: String, enum: ["pending", "completed", "failed"], required: true, default: "pending" },
+  walletBalancePaiseAtCutoff: { type: Number, validate: Number.isSafeInteger },
+  walletEligibleAtCutoff: { type: Boolean },
+  orderId: { type: mongoose.Schema.Types.ObjectId, ref: "Order" },
+  subscriptionResults: { type: [subscriptionResultSchema], default: [] },
+  failureSummary: { type: String },
+  completedAt: { type: Date },
+}, { timestamps: true });
+
+generationItemSchema.index({ runId: 1, userId: 1 }, { unique: true });
+generationItemSchema.index({ runId: 1, status: 1 });
+
+export type OrderGenerationRunRecord = InferSchemaType<typeof generationRunSchema>;
+export type OrderGenerationItemRecord = InferSchemaType<typeof generationItemSchema>;
+
+export const OrderGenerationRun = mongoose.models.OrderGenerationRun
+  || mongoose.model("OrderGenerationRun", generationRunSchema);
+export const OrderGenerationItem = mongoose.models.OrderGenerationItem
+  || mongoose.model("OrderGenerationItem", generationItemSchema);

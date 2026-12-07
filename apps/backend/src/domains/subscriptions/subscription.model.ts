@@ -1,4 +1,4 @@
-import mongoose from "mongoose";
+import mongoose, { type InferSchemaType } from "mongoose";
 
 export const subscriptionFrequencies = ["daily", "alternate_days", "weekdays"] as const;
 const pauseRangeSchema = new mongoose.Schema({
@@ -28,4 +28,5 @@ const subscriptionSchema = new mongoose.Schema({
   pendingChanges: { type: [pendingChangeSchema], default: [] },
 }, { timestamps: true });
 subscriptionSchema.index({ userId: 1, status: 1 });
+export type SubscriptionRecord = InferSchemaType<typeof subscriptionSchema>;
 export const Subscription = mongoose.models.Subscription || mongoose.model("Subscription", subscriptionSchema);

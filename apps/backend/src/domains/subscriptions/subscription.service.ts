@@ -3,6 +3,7 @@ import { AppError } from "../../middleware/error-handler";
 import { Product } from "../products/product.model";
 import { Settings } from "../settings/settings.model";
 import { Subscription, subscriptionFrequencies } from "./subscription.model";
+import { pendingChangesInDateOrder, subscriptionConfigurationAt, type SubscriptionPendingChange } from "./subscription-schedule";
 import { API_ERROR_CODES } from "@worli-dairy/shared";
 
 const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((date) => {
@@ -73,30 +74,10 @@ function ensureActive(subscription: { status: string }): void {
   if (subscription.status !== "active") throw new AppError(409, API_ERROR_CODES.SUBSCRIPTION_NOT_ACTIVE, "Subscription is not active");
 }
 
-type PendingChange = { effectiveDate: string; changes: Record<string, unknown> };
-
-function pendingChanges(subscription: { pendingChanges?: PendingChange[] }): PendingChange[] {
-  return [...(subscription.pendingChanges ?? [])].sort((left, right) => left.effectiveDate.localeCompare(right.effectiveDate));
-}
-
-function ensureNoPendingCancellation(subscription: { pendingChanges?: PendingChange[] }): void {
-  if (pendingChanges(subscription).some(({ changes }) => changes.status === "cancelled")) {
+function ensureNoPendingCancellation(subscription: { pendingChanges?: SubscriptionPendingChange[] }): void {
+  if (pendingChangesInDateOrder(subscription.pendingChanges).some(({ changes }) => changes.status === "cancelled")) {
     throw new AppError(409, API_ERROR_CODES.CANCELLATION_PENDING, "Subscription cancellation is already scheduled");
   }
-}
-
-function configurationAt(subscription: { productId: unknown; quantity: number; frequency: string; weekdays?: number[]; pendingChanges?: PendingChange[] }, date: string): Record<string, unknown> {
-  const configuration: Record<string, unknown> = {
-    productId: subscription.productId,
-    quantity: subscription.quantity,
-    frequency: subscription.frequency,
-    weekdays: subscription.weekdays,
-  };
-  for (const pending of pendingChanges(subscription)) {
-    if (pending.effectiveDate > date) break;
-    if (pending.changes.status !== "cancelled") Object.assign(configuration, pending.changes);
-  }
-  return configuration;
 }
 
 export async function createSubscription(userId: string, input: z.infer<typeof subscriptionCreateSchema>) {
@@ -119,7 +100,7 @@ export async function changeSubscription(userId: string, id: string, changes: z.
   ensureNoPendingCancellation(subscription);
   if (changes.productId) await requireActiveProduct(changes.productId);
   const appliesOn = await effectiveDate(now);
-  const configuration = configurationAt(subscription, appliesOn);
+  const configuration = subscriptionConfigurationAt(subscription, appliesOn);
   const currentFrequency = configuration.frequency as string;
   const nextFrequency = changes.frequency ?? currentFrequency;
   const nextWeekdays = changes.weekdays ?? configuration.weekdays as number[] | undefined;
@@ -129,7 +110,7 @@ export async function changeSubscription(userId: string, id: string, changes: z.
   if (nextFrequency !== "weekdays" && changes.weekdays) throw new AppError(400, API_ERROR_CODES.INVALID_WEEKDAYS, "Weekdays are only valid for weekdays frequency");
   const normalizedChanges: Record<string, unknown> = { ...changes };
   if (changes.frequency && changes.frequency !== "weekdays" && currentFrequency === "weekdays") normalizedChanges.weekdays = [];
-  const pending = pendingChanges(subscription);
+  const pending = pendingChangesInDateOrder(subscription.pendingChanges);
   const existingIndex = pending.findIndex((change) => change.effectiveDate === appliesOn);
   if (existingIndex >= 0) {
     pending[existingIndex] = { effectiveDate: appliesOn, changes: { ...pending[existingIndex].changes, ...normalizedChanges } };
@@ -186,11 +167,11 @@ export async function skipDelivery(userId: string, id: string, date: string, now
 
 export async function cancelSubscription(userId: string, id: string, now = new Date()) {
   const subscription = await ownedSubscription(userId, id);
-  const existingCancellation = pendingChanges(subscription).find(({ changes }) => changes.status === "cancelled");
+  const existingCancellation = pendingChangesInDateOrder(subscription.pendingChanges).find(({ changes }) => changes.status === "cancelled");
   if (existingCancellation) return subscription;
   ensureActive(subscription);
   const appliesOn = await effectiveDate(now);
-  const pending = pendingChanges(subscription);
+  const pending = pendingChangesInDateOrder(subscription.pendingChanges);
   pending.push({ effectiveDate: appliesOn, changes: { status: "cancelled" } });
   pending.sort((left, right) => left.effectiveDate.localeCompare(right.effectiveDate));
   subscription.pendingChanges.splice(0, subscription.pendingChanges.length, ...pending);
