@@ -24,6 +24,8 @@ export async function verifyOtp(phoneInput: string, otp: string): Promise<{ toke
 
 export async function getCurrentUser(userId: string): Promise<UserIdentity> {
   const user = await User.findById(userId).lean();
-  if (!user || !user.isActive) throw new AppError(401, "AUTHENTICATION_FAILED", "User session is no longer valid");
+  if (!user || !user.isActive || !["consumer", "rider", "admin"].includes(user.role)) {
+    throw new AppError(401, "SESSION_INVALIDATED", "User session is no longer valid");
+  }
   return { id: String(user._id), name: user.name, phone: user.phone, role: user.role as UserIdentity["role"] };
 }

@@ -10,14 +10,31 @@ declare global { namespace Express { interface Request { user?: UserIdentity } }
 export async function authenticate(req: Request, _res: Response, next: NextFunction): Promise<void> {
   try {
     const header = req.header("authorization");
-    if (!header?.startsWith("Bearer ")) throw new AppError(401, "UNAUTHENTICATED", "Authentication is required");
+    if (!header?.startsWith("Bearer ")) {
+      next(new AppError(401, "UNAUTHENTICATED", "Authentication is required"));
+      return;
+    }
     const payload = jwt.verify(header.slice(7), env.JWT_SECRET);
-    if (typeof payload === "string" || typeof payload.sub !== "string") throw new AppError(401, "INVALID_TOKEN", "Authentication token is invalid");
+    if (typeof payload === "string" || typeof payload.sub !== "string") {
+      next(new AppError(401, "INVALID_TOKEN", "Authentication token is invalid"));
+      return;
+    }
     req.user = await getCurrentUser(payload.sub);
     next();
   } catch (error) {
-    if (error instanceof AppError) { next(error); return; }
-    next(new AppError(401, "INVALID_TOKEN", "Authentication token is invalid or expired"));
+    if (error instanceof AppError) {
+      next(error);
+      return;
+    }
+    if (error instanceof jwt.TokenExpiredError) {
+      next(new AppError(401, "SESSION_EXPIRED", "Authentication session has expired"));
+      return;
+    }
+    if (error instanceof jwt.JsonWebTokenError || error instanceof jwt.NotBeforeError) {
+      next(new AppError(401, "INVALID_TOKEN", "Authentication token is invalid"));
+      return;
+    }
+    next(error);
   }
 }
 
