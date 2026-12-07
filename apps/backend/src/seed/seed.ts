@@ -21,11 +21,11 @@ const demoProducts = [
 export async function seedCoreData(): Promise<void> {
   await Promise.all(demoUsers.map(({ name, phone, role }) => User.updateOne(
     { phone: normalizePhone(phone) },
-    { $set: { name, role, isActive: true, phone: normalizePhone(phone) } },
+    { $setOnInsert: { name, role, isActive: true, phone: normalizePhone(phone) } },
     { upsert: true },
   )));
   await Promise.all(demoProducts.map((product) => Product.updateOne(
-    { name: product.name }, { $set: { ...product, isActive: true } }, { upsert: true },
+    { name: product.name }, { $setOnInsert: { ...product, isActive: true } }, { upsert: true },
   )));
   await Settings.updateOne(
     { _id: "app" },
