@@ -23,7 +23,14 @@ export async function createProduct(input: z.infer<typeof productInput>) {
   catch (error) { if ((error as { code?: number }).code === 11000) throw new AppError(409, "PRODUCT_EXISTS", "A product with this name already exists"); throw error; }
 }
 export async function updateProduct(id: string, input: z.infer<typeof productPatch>) {
-  const product = await Product.findByIdAndUpdate(id, { $set: input }, { new: true, runValidators: true });
-  if (!product) throw new AppError(404, "PRODUCT_NOT_FOUND", "Product not found");
-  return product;
+  try {
+    const product = await Product.findByIdAndUpdate(id, { $set: input }, { new: true, runValidators: true });
+    if (!product) throw new AppError(404, "PRODUCT_NOT_FOUND", "Product not found");
+    return product;
+  } catch (error) {
+    if ((error as { code?: number }).code === 11000) {
+      throw new AppError(409, "PRODUCT_EXISTS", "A product with this name already exists");
+    }
+    throw error;
+  }
 }
