@@ -1,0 +1,28 @@
+import mongoose, { type InferSchemaType } from "mongoose";
+
+const walletSchema = new mongoose.Schema({
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, unique: true },
+  balancePaise: { type: Number, required: true, default: 0, validate: Number.isSafeInteger },
+}, { timestamps: true });
+
+export const walletTransactionTypes = ["admin_credit", "admin_debit"] as const;
+
+const walletTransactionSchema = new mongoose.Schema({
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+  walletId: { type: mongoose.Schema.Types.ObjectId, ref: "Wallet", required: true },
+  type: { type: String, enum: walletTransactionTypes, required: true },
+  amountPaise: { type: Number, required: true, min: 1, validate: Number.isSafeInteger },
+  balanceDeltaPaise: { type: Number, required: true, validate: Number.isSafeInteger },
+  balanceAfterPaise: { type: Number, required: true, validate: Number.isSafeInteger },
+  reason: { type: String, required: true, trim: true },
+  idempotencyKey: { type: String, required: true, trim: true },
+}, { timestamps: true, versionKey: false });
+
+walletTransactionSchema.index({ userId: 1, idempotencyKey: 1 }, { unique: true });
+walletTransactionSchema.index({ userId: 1, createdAt: -1, _id: -1 });
+
+export type WalletRecord = InferSchemaType<typeof walletSchema>;
+export type WalletTransactionRecord = InferSchemaType<typeof walletTransactionSchema>;
+
+export const Wallet = mongoose.models.Wallet || mongoose.model("Wallet", walletSchema);
+export const WalletTransaction = mongoose.models.WalletTransaction || mongoose.model("WalletTransaction", walletTransactionSchema);

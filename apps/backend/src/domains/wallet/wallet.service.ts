@@ -1,0 +1,130 @@
+import mongoose from "mongoose";
+import { API_ERROR_CODES } from "@worli-dairy/shared";
+import { User } from "../users/user.model";
+import { AppError } from "../../middleware/error-handler";
+import { Wallet, WalletTransaction, type WalletTransactionRecord } from "./wallet.model";
+
+export type WalletAdjustment = {
+  type: "credit" | "debit";
+  amountPaise: number;
+  reason: string;
+  idempotencyKey: string;
+};
+
+function isDuplicateKeyError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === 11000;
+}
+
+function sameAdjustment(transaction: WalletTransactionRecord, input: WalletAdjustment): boolean {
+  return transaction.type === `admin_${input.type}`
+    && transaction.amountPaise === input.amountPaise
+    && transaction.reason === input.reason;
+}
+
+function assertSameAdjustment(transaction: WalletTransactionRecord, input: WalletAdjustment): void {
+  if (!sameAdjustment(transaction, input)) {
+    throw new AppError(409, API_ERROR_CODES.IDEMPOTENCY_KEY_CONFLICT, "Idempotency key was already used for a different adjustment");
+  }
+}
+
+async function requireConsumer(userId: string): Promise<void> {
+  const user = await User.findById(userId).select("_id role").lean();
+  if (!user || user.role !== "consumer") {
+    throw new AppError(404, API_ERROR_CODES.NOT_FOUND, "Consumer not found");
+  }
+}
+
+async function getOrCreateWallet(userId: string) {
+  try {
+    return await Wallet.findOneAndUpdate(
+      { userId },
+      { $setOnInsert: { userId, balancePaise: 0 } },
+      { returnDocument: "after", upsert: true, setDefaultsOnInsert: true },
+    ).lean();
+  } catch (error) {
+    if (!isDuplicateKeyError(error)) throw error;
+    const existing = await Wallet.findOne({ userId }).lean();
+    if (!existing) throw error;
+    return existing;
+  }
+}
+
+export async function getWallet(userId: string) {
+  const wallet = await getOrCreateWallet(userId);
+  return { balancePaise: wallet.balancePaise };
+}
+
+export async function listWalletTransactions(userId: string) {
+  return WalletTransaction.find({ userId }).sort({ createdAt: -1, _id: -1 }).lean();
+}
+
+export async function adjustWallet(userId: string, input: WalletAdjustment): Promise<{
+  transaction: WalletTransactionRecord;
+  replayed: boolean;
+}> {
+  await requireConsumer(userId);
+
+  const prior = await WalletTransaction.findOne({ userId, idempotencyKey: input.idempotencyKey }).lean();
+  if (prior) {
+    assertSameAdjustment(prior, input);
+    return { transaction: prior, replayed: true };
+  }
+
+  let wallet = await Wallet.findOne({ userId }).lean();
+  if (!wallet && input.type === "debit") {
+    throw new AppError(409, API_ERROR_CODES.WALLET_INSUFFICIENT_BALANCE, "Wallet balance is insufficient for this debit");
+  }
+  if (!wallet) wallet = await getOrCreateWallet(userId);
+
+  const session = await mongoose.startSession();
+  try {
+    const result = await session.withTransaction(async () => {
+      const existing = await WalletTransaction.findOne({ userId, idempotencyKey: input.idempotencyKey }).session(session).lean();
+      if (existing) {
+        assertSameAdjustment(existing, input);
+        return { transaction: existing as WalletTransactionRecord, replayed: true };
+      }
+
+      const balanceDeltaPaise = input.type === "credit" ? input.amountPaise : -input.amountPaise;
+      const filter = input.type === "debit"
+        ? { userId, balancePaise: { $gte: input.amountPaise } }
+        : { userId };
+      const updatedWallet = await Wallet.findOneAndUpdate(
+        filter,
+        { $inc: { balancePaise: balanceDeltaPaise } },
+        { returnDocument: "after", session, runValidators: true },
+      ).lean();
+
+      if (!updatedWallet) {
+        throw new AppError(409, API_ERROR_CODES.WALLET_INSUFFICIENT_BALANCE, "Wallet balance is insufficient for this debit");
+      }
+
+      const [transaction] = await WalletTransaction.create([{
+        userId,
+        walletId: updatedWallet._id,
+        type: `admin_${input.type}`,
+        amountPaise: input.amountPaise,
+        balanceDeltaPaise,
+        balanceAfterPaise: updatedWallet.balancePaise,
+        reason: input.reason,
+        idempotencyKey: input.idempotencyKey,
+      }], { session });
+
+      return { transaction: transaction.toObject() as WalletTransactionRecord, replayed: false };
+    });
+
+    if (!result) throw new Error("Wallet transaction did not complete");
+    return result;
+  } catch (error) {
+    if (isDuplicateKeyError(error)) {
+      const existing = await WalletTransaction.findOne({ userId, idempotencyKey: input.idempotencyKey }).lean();
+      if (existing) {
+        assertSameAdjustment(existing, input);
+        return { transaction: existing, replayed: true };
+      }
+    }
+    throw error;
+  } finally {
+    await session.endSession();
+  }
+}
