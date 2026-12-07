@@ -11,7 +11,7 @@ export type SubscriptionPendingChange = {
   };
 };
 
-type ScheduleSource = Pick<SubscriptionRecord,
+export type SubscriptionScheduleSource = Pick<SubscriptionRecord,
   "productId" | "quantity" | "frequency" | "weekdays" | "startDate" | "status" | "pauseRanges" | "skippedDates" | "pendingChanges"
 >;
 
@@ -41,7 +41,7 @@ export function pendingChangesInDateOrder(changes: readonly SubscriptionPendingC
   return [...changes].sort((left, right) => left.effectiveDate.localeCompare(right.effectiveDate));
 }
 
-export function subscriptionConfigurationAt(subscription: ScheduleSource, date: string): SubscriptionConfiguration {
+export function subscriptionConfigurationAt(subscription: SubscriptionScheduleSource, date: string): SubscriptionConfiguration {
   const configuration: SubscriptionConfiguration = {
     productId: subscription.productId,
     quantity: subscription.quantity,
@@ -71,7 +71,7 @@ function isoWeekday(date: string): number {
   return weekday === 0 ? 7 : weekday;
 }
 
-export function resolveSubscriptionForDate(subscription: ScheduleSource, date: string): SubscriptionDateResolution {
+export function resolveSubscriptionForDate(subscription: SubscriptionScheduleSource, date: string): SubscriptionDateResolution {
   const targetMilliseconds = businessDateMilliseconds(date);
   const startMilliseconds = businessDateMilliseconds(subscription.startDate);
   const configuration = subscriptionConfigurationAt(subscription, date);
@@ -94,7 +94,7 @@ export function resolveSubscriptionForDate(subscription: ScheduleSource, date: s
   } else if (configuration.frequency === "weekdays") {
     occursByFrequency = configuration.weekdays?.includes(isoWeekday(date)) ?? false;
   } else {
-    throw new Error("Subscription has an unsupported frequency");
+    throw new RangeError("Subscription has an unsupported frequency");
   }
 
   if (!occursByFrequency) return { configuration, scheduled: false, skipReason: "not_scheduled" };

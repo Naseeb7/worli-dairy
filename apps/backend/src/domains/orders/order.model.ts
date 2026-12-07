@@ -1,6 +1,6 @@
 import mongoose, { type InferSchemaType } from "mongoose";
 
-const orderLineSchema = new mongoose.Schema({
+export const orderLineSchema = new mongoose.Schema({
   subscriptionId: { type: mongoose.Schema.Types.ObjectId, ref: "Subscription", required: true },
   productId: { type: mongoose.Schema.Types.ObjectId, ref: "Product", required: true },
   productName: { type: String, required: true },
@@ -10,6 +10,7 @@ const orderLineSchema = new mongoose.Schema({
   unitPricePaise: { type: Number, required: true, min: 1, validate: Number.isSafeInteger },
   lineTotalPaise: { type: Number, required: true, min: 1, validate: Number.isSafeInteger },
 }, { _id: false });
+export type OrderLineSnapshot = InferSchemaType<typeof orderLineSchema>;
 
 const orderSchema = new mongoose.Schema({
   userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },

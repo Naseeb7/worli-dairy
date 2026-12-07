@@ -1,0 +1,526 @@
+import { randomUUID } from "node:crypto";
+import mongoose from "mongoose";
+import { API_ERROR_CODES } from "@worli-dairy/shared";
+import { AppError } from "../../middleware/error-handler";
+import { addBusinessDays, businessTimeAt, instantAtBusinessTime } from "../../utils/business-time";
+import { Product } from "../products/product.model";
+import { Settings } from "../settings/settings.model";
+import { Subscription } from "../subscriptions/subscription.model";
+import { resolveSubscriptionForDate, type SubscriptionScheduleSource } from "../subscriptions/subscription-schedule";
+import { WalletTransaction } from "../wallet/wallet.model";
+import { Order } from "./order.model";
+import { OrderGenerationItem, OrderGenerationRun } from "./order-generation.model";
+
+const MAX_ATTEMPTS_PER_CYCLE = 3;
+const RETRY_BACKOFF_MS = [1_000, 5_000] as const;
+const RUN_LEASE_MS = 5 * 60 * 1_000;
+
+type GenerationContext = { deliveryDate: string; cutoffAt: Date };
+type RunOutcome = { run: unknown; acquired: boolean };
+type ClaimedGenerationRun = {
+  _id: mongoose.Types.ObjectId;
+  businessDate: string;
+  cutoffAt: Date;
+  status: string;
+  attemptCount: number;
+  attemptsInCycle: number;
+  retryCycle: number;
+  leaseToken?: string;
+  leaseUntil?: Date | null;
+};
+
+type SubscriptionResult = {
+  subscriptionId: mongoose.Types.ObjectId;
+  productId?: mongoose.Types.ObjectId;
+  outcome: "included" | "skipped" | "failed";
+  reason?: string;
+  productSnapshot?: {
+    subscriptionId: mongoose.Types.ObjectId;
+    productId: mongoose.Types.ObjectId;
+    productName: string;
+    productQuantity: number;
+    productUnit: string;
+    subscriptionQuantity: number;
+    unitPricePaise: number;
+    lineTotalPaise: number;
+  };
+};
+
+type CustomerSnapshot = {
+  subscriptionResults: SubscriptionResult[];
+  walletBalancePaiseAtCutoff?: number;
+  walletEligibleAtCutoff?: boolean;
+};
+
+class GenerationDataError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "GenerationDataError";
+  }
+}
+
+function isDuplicateKeyError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === 11000;
+}
+
+function hasErrorLabel(error: unknown, label: string): boolean {
+  return typeof error === "object" && error !== null && "hasErrorLabel" in error
+    && typeof error.hasErrorLabel === "function" && error.hasErrorLabel(label);
+}
+
+function isTransientError(error: unknown): boolean {
+  if (hasErrorLabel(error, "TransientTransactionError") || hasErrorLabel(error, "UnknownTransactionCommitResult")) return true;
+  if (typeof error !== "object" || error === null || !("name" in error)) return false;
+  return ["MongoNetworkError", "MongoNetworkTimeoutError", "MongoServerSelectionError", "MongooseServerSelectionError"]
+    .includes(String(error.name));
+}
+
+function failureMessage(error: unknown): string {
+  if (error instanceof AppError) return error.message;
+  if (error instanceof mongoose.Error.ValidationError || error instanceof mongoose.Error.CastError || error instanceof RangeError || error instanceof GenerationDataError) {
+    return error.message;
+  }
+  return "An unexpected error interrupted order generation";
+}
+
+function errorSummary(errors: readonly unknown[]): string {
+  const message = errors.map(failureMessage).filter(Boolean).join("; ");
+  return message.slice(0, 1_000) || "Order generation requires Admin attention";
+}
+
+export function generationContextAt(now: Date, cutoff: string, timezone: string): GenerationContext {
+  const local = businessTimeAt(now, timezone);
+  const deliveryDate = addBusinessDays(local.date, local.time < cutoff ? 0 : 1);
+  const cutoffDate = addBusinessDays(deliveryDate, -1);
+  const cutoffAt = instantAtBusinessTime(cutoffDate, cutoff, timezone);
+  if (now.getTime() < cutoffAt.getTime()) {
+    throw new AppError(409, API_ERROR_CODES.ORDER_GENERATION_NOT_DUE, "Order generation is not due yet");
+  }
+  return { deliveryDate, cutoffAt };
+}
+
+async function getSettingsForGeneration() {
+  const settings = await Settings.findById("app").lean();
+  return {
+    cutoff: settings?.subscriptionCutoff ?? "20:00",
+    timezone: settings?.timezone ?? "Asia/Kolkata",
+  };
+}
+
+async function findOrCreateRun(context: GenerationContext) {
+  try {
+    return await OrderGenerationRun.findOneAndUpdate(
+      { businessDate: context.deliveryDate },
+      { $setOnInsert: {
+        businessDate: context.deliveryDate,
+        cutoffAt: context.cutoffAt,
+        status: "running",
+        attemptCount: 0,
+        attemptsInCycle: 0,
+        retryCycle: 0,
+      } },
+      { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
+    ).lean();
+  } catch (error) {
+    if (!isDuplicateKeyError(error)) throw error;
+    const existing = await OrderGenerationRun.findOne({ businessDate: context.deliveryDate }).lean();
+    if (!existing) throw error;
+    return existing;
+  }
+}
+
+async function claimRun(run: { _id: mongoose.Types.ObjectId; status: string }, now: Date) {
+  if (run.status !== "running") return null;
+  const leaseToken = randomUUID();
+  const claimed = await OrderGenerationRun.findOneAndUpdate(
+    {
+      _id: run._id,
+      status: "running",
+      $or: [{ leaseUntil: { $exists: false } }, { leaseUntil: null }, { leaseUntil: { $lte: now } }],
+    },
+    { $set: { leaseToken, leaseUntil: new Date(now.getTime() + RUN_LEASE_MS) } },
+    { returnDocument: "after" },
+  ).lean();
+  return claimed ? { run: claimed, leaseToken } : null;
+}
+
+async function cutoffWalletBalance(userId: mongoose.Types.ObjectId, cutoffAt: Date): Promise<number> {
+  const [result] = await WalletTransaction.aggregate([
+    { $match: { userId, createdAt: { $lte: cutoffAt } } },
+    { $group: { _id: null, balancePaise: { $sum: "$balanceDeltaPaise" } } },
+  ]);
+  const balancePaise = result?.balancePaise ?? 0;
+  if (!Number.isSafeInteger(balancePaise)) throw new GenerationDataError("Wallet ledger balance is not a safe integer");
+  return balancePaise;
+}
+
+async function buildCustomerSnapshot(
+  userId: mongoose.Types.ObjectId,
+  subscriptions: Array<Record<string, any>>,
+  deliveryDate: string,
+  cutoffAt: Date,
+): Promise<CustomerSnapshot> {
+  const resolved = subscriptions.map((subscription) => ({
+    subscription,
+    resolution: resolveSubscriptionForDate(subscription as unknown as SubscriptionScheduleSource, deliveryDate),
+  }));
+  const scheduled = resolved.filter(({ resolution }) => resolution.scheduled);
+  const productIds = [...new Set(scheduled.map(({ resolution }) => String(resolution.configuration.productId)))];
+  const products = productIds.length
+    ? await Product.find({ _id: { $in: productIds }, isActive: true }).lean()
+    : [];
+  const activeProducts = new Map(products.map((product) => [String(product._id), product]));
+
+  const subscriptionResults: SubscriptionResult[] = resolved.map(({ subscription, resolution }) => {
+    const subscriptionId = subscription._id as mongoose.Types.ObjectId;
+    const productId = resolution.configuration.productId as mongoose.Types.ObjectId;
+    if (!resolution.scheduled) {
+      return { subscriptionId, productId, outcome: "skipped", reason: resolution.skipReason };
+    }
+
+    const product = activeProducts.get(String(productId));
+    if (!product) return { subscriptionId, productId, outcome: "skipped", reason: "product_unavailable" };
+
+    const subscriptionQuantity = resolution.configuration.quantity;
+    const lineTotalPaise = product.pricePaise * subscriptionQuantity;
+    if (!Number.isSafeInteger(lineTotalPaise) || lineTotalPaise <= 0) {
+      throw new GenerationDataError("Subscription order line total is not a safe positive integer");
+    }
+    return {
+      subscriptionId,
+      productId,
+      outcome: "included",
+      productSnapshot: {
+        subscriptionId,
+        productId,
+        productName: product.name,
+        productQuantity: product.quantity,
+        productUnit: product.unit,
+        subscriptionQuantity,
+        unitPricePaise: product.pricePaise,
+        lineTotalPaise,
+      },
+    };
+  });
+
+  const hasOrderLines = subscriptionResults.some(({ outcome }) => outcome === "included");
+  if (!hasOrderLines) return { subscriptionResults };
+
+  const walletBalancePaiseAtCutoff = await cutoffWalletBalance(userId, cutoffAt);
+  const walletEligibleAtCutoff = walletBalancePaiseAtCutoff > 0;
+  if (!walletEligibleAtCutoff) {
+    for (const result of subscriptionResults) {
+      if (result.outcome === "included") {
+        result.outcome = "skipped";
+        result.reason = "wallet_ineligible";
+      }
+    }
+  }
+  return { subscriptionResults, walletBalancePaiseAtCutoff, walletEligibleAtCutoff };
+}
+
+async function getOrCreateItem(runId: mongoose.Types.ObjectId, userId: mongoose.Types.ObjectId) {
+  try {
+    return await OrderGenerationItem.findOneAndUpdate(
+      { runId, userId },
+      { $setOnInsert: { runId, userId, status: "pending", snapshotReady: false } },
+      { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
+    ).lean();
+  } catch (error) {
+    if (!isDuplicateKeyError(error)) throw error;
+    const existing = await OrderGenerationItem.findOne({ runId, userId }).lean();
+    if (!existing) throw error;
+    return existing;
+  }
+}
+
+async function persistItemSnapshot(
+  itemId: mongoose.Types.ObjectId,
+  snapshot: CustomerSnapshot,
+) {
+  await OrderGenerationItem.updateOne(
+    { _id: itemId, status: "pending", snapshotReady: false },
+    { $set: { ...snapshot, snapshotReady: true } },
+  );
+  return OrderGenerationItem.findById(itemId).lean();
+}
+
+async function completeWithoutOrder(itemId: mongoose.Types.ObjectId): Promise<void> {
+  await OrderGenerationItem.updateOne(
+    { _id: itemId, status: "pending", snapshotReady: true },
+    { $set: { status: "completed", completedAt: new Date() } },
+  );
+}
+
+async function createOrderAndCompleteItem(
+  item: Record<string, any>,
+  deliveryDate: string,
+  runId: mongoose.Types.ObjectId,
+): Promise<void> {
+  const lineItems = item.subscriptionResults
+    .filter((result: SubscriptionResult) => result.outcome === "included" && result.productSnapshot)
+    .map((result: SubscriptionResult) => result.productSnapshot);
+  if (lineItems.length === 0) return completeWithoutOrder(item._id);
+
+  const totalAmountPaise = lineItems.reduce((total: number, line: NonNullable<SubscriptionResult["productSnapshot"]>) => total + line.lineTotalPaise, 0);
+  if (!Number.isSafeInteger(totalAmountPaise) || totalAmountPaise <= 0) {
+    throw new GenerationDataError("Order total is not a safe positive integer");
+  }
+
+  const session = await mongoose.startSession();
+  try {
+    await session.withTransaction(async () => {
+      const currentItem = await OrderGenerationItem.findOne({
+        _id: item._id,
+        status: "pending",
+        snapshotReady: true,
+      }).session(session).lean();
+      if (!currentItem) return;
+
+      const existingOrder = await Order.findOne({ userId: item.userId, deliveryDate }).session(session).lean();
+      if (existingOrder) {
+        await OrderGenerationItem.updateOne(
+          { _id: item._id, status: "pending" },
+          { $set: { status: "completed", orderId: existingOrder._id, completedAt: new Date() } },
+          { session },
+        );
+        return;
+      }
+
+      const [order] = await Order.create([{
+        userId: item.userId,
+        deliveryDate,
+        generationRunId: runId,
+        items: lineItems,
+        totalAmountPaise,
+        status: "scheduled",
+      }], { session });
+      const completion = await OrderGenerationItem.updateOne(
+        { _id: item._id, status: "pending", snapshotReady: true },
+        { $set: { status: "completed", orderId: order._id, completedAt: new Date() } },
+        { session },
+      );
+      if (completion.modifiedCount !== 1) throw new Error("Generation result changed while creating the order");
+    });
+  } catch (error) {
+    if (isDuplicateKeyError(error)) {
+      const completedItem = await OrderGenerationItem.findOne({ _id: item._id, status: "completed" }).lean();
+      if (completedItem) return;
+
+      const existingOrder = await Order.findOne({ userId: item.userId, deliveryDate }).lean();
+      if (existingOrder) {
+        await OrderGenerationItem.updateOne(
+          { _id: item._id, status: "pending" },
+          { $set: { status: "completed", orderId: existingOrder._id, completedAt: new Date() } },
+        );
+        const linkedItem = await OrderGenerationItem.findById(item._id).lean();
+        if (linkedItem?.status === "completed") return;
+      }
+    }
+    throw error;
+  } finally {
+    await session.endSession();
+  }
+}
+
+async function processCustomer(
+  runId: mongoose.Types.ObjectId,
+  userId: mongoose.Types.ObjectId,
+  subscriptions: Array<Record<string, any>>,
+  deliveryDate: string,
+  cutoffAt: Date,
+): Promise<void> {
+  let item = await getOrCreateItem(runId, userId);
+  if (item.status === "completed") return;
+  if (item.status === "failed") throw new Error(item.failureSummary ?? "Generation result requires Admin attention");
+
+  if (!item.snapshotReady) {
+    const snapshot = await buildCustomerSnapshot(userId, subscriptions, deliveryDate, cutoffAt);
+    item = await persistItemSnapshot(item._id, snapshot);
+    if (!item) throw new Error("Generation result could not be reloaded after snapshotting");
+    if (item.status === "completed") return;
+  }
+
+  await createOrderAndCompleteItem(item, deliveryDate, runId);
+  const saved = await OrderGenerationItem.findById(item._id).lean();
+  if (saved?.status !== "completed") throw new Error("Customer order generation did not complete atomically");
+}
+
+async function recordCustomerFailure(
+  runId: mongoose.Types.ObjectId,
+  userId: mongoose.Types.ObjectId,
+  error: unknown,
+): Promise<void> {
+  const item = await getOrCreateItem(runId, userId);
+  if (item.status === "completed") return;
+  await OrderGenerationItem.updateOne(
+    { _id: item._id, status: { $ne: "completed" } },
+    { $set: { status: "failed", failureSummary: failureMessage(error) } },
+  );
+}
+
+async function processAttempt(runId: mongoose.Types.ObjectId, deliveryDate: string, cutoffAt: Date) {
+  const subscriptions = await Subscription.find({
+    status: { $in: ["active", "product_unavailable"] },
+    startDate: { $lte: deliveryDate },
+  }).lean();
+  const byUser = new Map<string, Array<Record<string, any>>>();
+  for (const subscription of subscriptions) {
+    const userId = String(subscription.userId);
+    const items = byUser.get(userId) ?? [];
+    items.push(subscription);
+    byUser.set(userId, items);
+  }
+
+  const transientErrors: unknown[] = [];
+  const permanentErrors: unknown[] = [];
+  for (const [userId, userSubscriptions] of byUser) {
+    try {
+      await processCustomer(runId, new mongoose.Types.ObjectId(userId), userSubscriptions, deliveryDate, cutoffAt);
+    } catch (error) {
+      if (isDuplicateKeyError(error)) {
+        const completed = await OrderGenerationItem.findOne({ runId, userId, status: "completed" }).lean();
+        if (completed) continue;
+      }
+      if (isTransientError(error)) {
+        transientErrors.push(error);
+      } else {
+        await recordCustomerFailure(runId, new mongoose.Types.ObjectId(userId), error);
+        permanentErrors.push(error);
+      }
+    }
+  }
+  return { transientErrors, permanentErrors };
+}
+
+async function updateRunAndRelease(
+  runId: mongoose.Types.ObjectId,
+  leaseToken: string,
+  status: "completed" | "failed_requires_admin_attention",
+  errors: readonly unknown[] = [],
+) {
+  const set: Record<string, unknown> = { status };
+  if (status === "completed") set.completedAt = new Date();
+  else set.failureSummary = errorSummary(errors);
+  return OrderGenerationRun.findOneAndUpdate(
+    { _id: runId, leaseToken },
+    { $set: set, $unset: { leaseToken: 1, leaseUntil: 1 } },
+    { returnDocument: "after" },
+  ).lean();
+}
+
+async function executeClaimedRun(
+  run: { _id: mongoose.Types.ObjectId; businessDate: string; cutoffAt: Date; attemptsInCycle: number; leaseToken?: string },
+  leaseToken: string,
+): Promise<RunOutcome> {
+  const transientErrors: unknown[] = [];
+  let attemptsInCycle = run.attemptsInCycle ?? 0;
+
+  while (attemptsInCycle < MAX_ATTEMPTS_PER_CYCLE) {
+    const attemptStartedAt = new Date();
+    const incremented = await OrderGenerationRun.findOneAndUpdate(
+      { _id: run._id, status: "running", leaseToken },
+      {
+        $inc: { attemptCount: 1, attemptsInCycle: 1 },
+        $set: { lastAttemptAt: attemptStartedAt, leaseUntil: new Date(attemptStartedAt.getTime() + RUN_LEASE_MS) },
+      },
+      { returnDocument: "after" },
+    ).lean();
+    if (!incremented) {
+      const current = await OrderGenerationRun.findById(run._id).lean();
+      return { run: current, acquired: false };
+    }
+    attemptsInCycle = incremented.attemptsInCycle;
+
+    try {
+      const result = await processAttempt(run._id, run.businessDate, run.cutoffAt);
+      if (result.permanentErrors.length > 0) {
+        const failed = await updateRunAndRelease(run._id, leaseToken, "failed_requires_admin_attention", result.permanentErrors);
+        return { run: failed, acquired: true };
+      }
+      if (result.transientErrors.length > 0) {
+        transientErrors.push(...result.transientErrors);
+        if (attemptsInCycle >= MAX_ATTEMPTS_PER_CYCLE) break;
+      } else {
+        const completed = await updateRunAndRelease(run._id, leaseToken, "completed");
+        return { run: completed, acquired: true };
+      }
+    } catch (error) {
+      if (!isTransientError(error)) {
+        const failed = await updateRunAndRelease(run._id, leaseToken, "failed_requires_admin_attention", [error]);
+        return { run: failed, acquired: true };
+      }
+      transientErrors.push(error);
+      if (attemptsInCycle >= MAX_ATTEMPTS_PER_CYCLE) break;
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, RETRY_BACKOFF_MS[attemptsInCycle - 1]));
+  }
+
+  const failed = await updateRunAndRelease(run._id, leaseToken, "failed_requires_admin_attention", transientErrors);
+  return { run: failed, acquired: true };
+}
+
+export async function generateOrders(now = new Date()): Promise<RunOutcome> {
+  const settings = await getSettingsForGeneration();
+  let context: GenerationContext;
+  try {
+    context = generationContextAt(now, settings.cutoff, settings.timezone);
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    throw new AppError(500, API_ERROR_CODES.SETTINGS_UNAVAILABLE, "Business cutoff settings are invalid");
+  }
+
+  const run = await findOrCreateRun(context);
+  if (!run || run.status !== "running") return { run, acquired: false };
+  const claim = await claimRun(run, now);
+  if (!claim) {
+    const current = await OrderGenerationRun.findById(run._id).lean();
+    return { run: current, acquired: false };
+  }
+  return executeClaimedRun(claim.run, claim.leaseToken);
+}
+
+export async function retryFailedOrderGeneration(runId: string): Promise<RunOutcome> {
+  if (!mongoose.isValidObjectId(runId)) {
+    throw new AppError(404, API_ERROR_CODES.GENERATION_RUN_NOT_FOUND, "Order generation run not found");
+  }
+  const current = await OrderGenerationRun.findById(runId).lean();
+  if (!current) throw new AppError(404, API_ERROR_CODES.GENERATION_RUN_NOT_FOUND, "Order generation run not found");
+  if (current.status !== "failed_requires_admin_attention") {
+    throw new AppError(409, API_ERROR_CODES.GENERATION_RUN_NOT_RETRYABLE, "Order generation run is not awaiting Admin retry");
+  }
+
+  const session = await mongoose.startSession();
+  let reset: ClaimedGenerationRun | null;
+  try {
+    reset = await session.withTransaction(async () => {
+      const retriedRun = await OrderGenerationRun.findOneAndUpdate(
+        { _id: current._id, status: "failed_requires_admin_attention" },
+        {
+          $set: { status: "running", attemptsInCycle: 0 },
+          $inc: { retryCycle: 1 },
+          $unset: { completedAt: 1, failureSummary: 1, leaseToken: 1, leaseUntil: 1 },
+        },
+        { returnDocument: "after", session },
+      ).lean();
+      if (!retriedRun) throw new AppError(409, API_ERROR_CODES.GENERATION_RUN_NOT_RETRYABLE, "Order generation run changed before retry");
+      await OrderGenerationItem.updateMany(
+        { runId: current._id, status: "failed" },
+        { $set: { status: "pending" }, $unset: { failureSummary: 1 } },
+        { session },
+      );
+      return retriedRun as ClaimedGenerationRun;
+    });
+  } finally {
+    await session.endSession();
+  }
+  if (!reset) throw new AppError(409, API_ERROR_CODES.GENERATION_RUN_NOT_RETRYABLE, "Order generation run changed before retry");
+
+  const claim = await claimRun(reset, new Date());
+  if (!claim) {
+    const latest = await OrderGenerationRun.findById(reset._id).lean();
+    return { run: latest, acquired: false };
+  }
+  return executeClaimedRun(claim.run, claim.leaseToken);
+}

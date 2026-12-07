@@ -69,6 +69,8 @@ describe("Order persistence models", () => {
     await expect(run.validate()).resolves.toBeUndefined();
     await expect(item.validate()).resolves.toBeUndefined();
     expect(run.status).toBe("running");
+    expect(run.retryCycle).toBe(0);
+    expect(run.attemptsInCycle).toBe(0);
     expect(item.walletBalancePaiseAtCutoff).toBe(850);
     expect(item.walletEligibleAtCutoff).toBe(true);
   });

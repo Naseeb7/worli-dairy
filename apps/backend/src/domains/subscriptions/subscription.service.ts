@@ -5,6 +5,7 @@ import { Settings } from "../settings/settings.model";
 import { Subscription, subscriptionFrequencies } from "./subscription.model";
 import { pendingChangesInDateOrder, subscriptionConfigurationAt, type SubscriptionPendingChange } from "./subscription-schedule";
 import { API_ERROR_CODES } from "@worli-dairy/shared";
+import { addBusinessDays, businessTimeAt } from "../../utils/business-time";
 
 const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((date) => {
   const parsed = new Date(`${date}T00:00:00.000Z`);
@@ -39,24 +40,12 @@ function validateFrequencyDays(frequency: string, weekdays: number[] | undefined
   if (frequency !== "weekdays" && weekdays) context.addIssue({ code: "custom", path: ["weekdays"], message: "Weekdays are only valid for weekdays frequency" });
 }
 
-function dateAtZone(now: Date, timezone: string): { date: string; time: string } {
-  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(now);
-  const value = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
-  return { date: `${value.year}-${value.month}-${value.day}`, time: `${value.hour}:${value.minute}` };
-}
-
-function addDays(date: string, days: number): string {
-  const value = new Date(`${date}T00:00:00.000Z`);
-  value.setUTCDate(value.getUTCDate() + days);
-  return value.toISOString().slice(0, 10);
-}
-
 export async function effectiveDate(now = new Date()): Promise<string> {
   const settings = await Settings.findById("app").lean();
   const timezone = settings?.timezone ?? "Asia/Kolkata";
   const cutoff = settings?.subscriptionCutoff ?? "20:00";
-  const local = dateAtZone(now, timezone);
-  return addDays(local.date, local.time < cutoff ? 1 : 2);
+  const local = businessTimeAt(now, timezone);
+  return addBusinessDays(local.date, local.time < cutoff ? 1 : 2);
 }
 
 async function requireActiveProduct(productId: string): Promise<void> {
@@ -147,7 +136,7 @@ export async function resumeSubscription(userId: string, id: string, input: z.in
   const pauses = subscription.pauseRanges as unknown as Array<{ startDate: string; endDate: string }>;
   const index = pauses.findIndex((range) => range.startDate <= resumeDate && resumeDate <= range.endDate);
   if (index < 0) throw new AppError(409, API_ERROR_CODES.NOT_PAUSED, "Subscription is not paused on that date");
-  const nextEnd = addDays(resumeDate, -1);
+  const nextEnd = addBusinessDays(resumeDate, -1);
   if (nextEnd < pauses[index].startDate) subscription.pauseRanges.splice(index, 1);
   else pauses[index].endDate = nextEnd;
   await subscription.save();

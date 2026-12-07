@@ -1,10 +1,13 @@
 import mongoose, { type InferSchemaType } from "mongoose";
+import { orderLineSchema } from "./order.model";
 
 const generationRunSchema = new mongoose.Schema({
   businessDate: { type: String, required: true, match: /^\d{4}-\d{2}-\d{2}$/ },
   cutoffAt: { type: Date, required: true },
   status: { type: String, enum: ["running", "completed", "failed_requires_admin_attention"], required: true, default: "running" },
   attemptCount: { type: Number, required: true, default: 0, min: 0, validate: Number.isSafeInteger },
+  attemptsInCycle: { type: Number, required: true, default: 0, min: 0, validate: Number.isSafeInteger },
+  retryCycle: { type: Number, required: true, default: 0, min: 0, validate: Number.isSafeInteger },
   lastAttemptAt: { type: Date },
   completedAt: { type: Date },
   failureSummary: { type: String },
@@ -20,12 +23,14 @@ const subscriptionResultSchema = new mongoose.Schema({
   productId: { type: mongoose.Schema.Types.ObjectId, ref: "Product" },
   outcome: { type: String, enum: ["included", "skipped", "failed"], required: true },
   reason: { type: String },
+  productSnapshot: { type: orderLineSchema },
 }, { _id: false });
 
 const generationItemSchema = new mongoose.Schema({
   runId: { type: mongoose.Schema.Types.ObjectId, ref: "OrderGenerationRun", required: true },
   userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
   status: { type: String, enum: ["pending", "completed", "failed"], required: true, default: "pending" },
+  snapshotReady: { type: Boolean, required: true, default: false },
   walletBalancePaiseAtCutoff: { type: Number, validate: Number.isSafeInteger },
   walletEligibleAtCutoff: { type: Boolean },
   orderId: { type: mongoose.Schema.Types.ObjectId, ref: "Order" },

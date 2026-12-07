@@ -1,0 +1,233 @@
+import mongoose from "mongoose";
+import { randomUUID } from "node:crypto";
+import { env } from "../src/config/env";
+import { Order } from "../src/domains/orders/order.model";
+import { OrderGenerationItem, OrderGenerationRun } from "../src/domains/orders/order-generation.model";
+import { generateOrders, generationContextAt, retryFailedOrderGeneration } from "../src/domains/orders/order-generation.service";
+import { Product } from "../src/domains/products/product.model";
+import { Settings } from "../src/domains/settings/settings.model";
+import { Subscription } from "../src/domains/subscriptions/subscription.model";
+import { User } from "../src/domains/users/user.model";
+import { Wallet, WalletTransaction } from "../src/domains/wallet/wallet.model";
+import { addBusinessDays, businessTimeAt, instantAtBusinessTime } from "../src/utils/business-time";
+
+const runIntegration = process.env.RUN_ORDER_GENERATION_INTEGRATION_TESTS === "true";
+const integrationDescribe = runIntegration ? describe : describe.skip;
+
+describe("generation business time", () => {
+  it("uses the scheduled cutoff instant and the next business date at, before, and after 20:00 IST", () => {
+    const before = generationContextAt(new Date("2026-12-08T14:29:00.000Z"), "20:00", "Asia/Kolkata");
+    const at = generationContextAt(new Date("2026-12-08T14:30:00.000Z"), "20:00", "Asia/Kolkata");
+    const after = generationContextAt(new Date("2026-12-08T14:31:00.000Z"), "20:00", "Asia/Kolkata");
+
+    expect(before.deliveryDate).toBe("2026-12-08");
+    expect(before.cutoffAt.toISOString()).toBe("2026-12-07T14:30:00.000Z");
+    expect(at.deliveryDate).toBe("2026-12-09");
+    expect(at.cutoffAt.toISOString()).toBe("2026-12-08T14:30:00.000Z");
+    expect(after).toEqual(at);
+  });
+
+  it("converts a persisted business timezone without using the machine timezone", () => {
+    const now = new Date("2026-12-08T20:01:00.000Z");
+    const context = generationContextAt(now, "20:00", "UTC");
+    expect(context.deliveryDate).toBe("2026-12-09");
+    expect(context.cutoffAt.toISOString()).toBe("2026-12-08T20:00:00.000Z");
+  });
+});
+
+integrationDescribe("order generation integration", () => {
+  let localDate: string;
+  let cutoffAt: Date;
+  let triggerAt: Date;
+  let deliveryDate: string;
+
+  beforeAll(async () => {
+    await mongoose.connect(env.MONGODB_URI, { dbName: `worli_order_test_${randomUUID().slice(0, 8)}` });
+    await Promise.all([
+      User.init(), Product.init(), Settings.init(), Subscription.init(), Wallet.init(), WalletTransaction.init(),
+      Order.init(), OrderGenerationRun.init(), OrderGenerationItem.init(),
+    ]);
+  });
+
+  afterEach(async () => {
+    await Promise.all([
+      Order.deleteMany({}), OrderGenerationItem.deleteMany({}), OrderGenerationRun.deleteMany({}),
+      WalletTransaction.deleteMany({}), Wallet.deleteMany({}), Subscription.deleteMany({}), Product.deleteMany({}),
+      Settings.deleteMany({}), User.deleteMany({}),
+    ]);
+  });
+
+  afterAll(async () => {
+    if (mongoose.connection.readyState === 1) {
+      await mongoose.connection.dropDatabase();
+      await mongoose.disconnect();
+    }
+  });
+
+  beforeEach(async () => {
+    localDate = businessTimeAt(new Date(), "Asia/Kolkata").date;
+    cutoffAt = instantAtBusinessTime(localDate, "20:00", "Asia/Kolkata");
+    triggerAt = new Date(cutoffAt.getTime() + 5 * 60_000);
+    deliveryDate = addBusinessDays(localDate, 1);
+    await Settings.create({ _id: "app", subscriptionCutoff: "20:00", timezone: "Asia/Kolkata" });
+  });
+
+  async function createConsumer(name: string) {
+    return User.create({ name, phone: `9${randomUUID().replace(/\D/g, "").slice(0, 9)}`, role: "consumer" });
+  }
+
+  async function createSubscription(userId: mongoose.Types.ObjectId, productId: mongoose.Types.ObjectId) {
+    return Subscription.create({ userId, productId, quantity: 2, frequency: "daily", startDate: deliveryDate, status: "active" });
+  }
+
+  async function createLedgerEntry(
+    userId: mongoose.Types.ObjectId,
+    walletId: mongoose.Types.ObjectId,
+    values: { id: string; delta: number; balanceAfter: number; createdAt: Date },
+  ) {
+    await WalletTransaction.create({
+      userId,
+      walletId,
+      type: values.delta >= 0 ? "admin_credit" : "admin_debit",
+      amountPaise: Math.abs(values.delta),
+      balanceDeltaPaise: values.delta,
+      balanceAfterPaise: values.balanceAfter,
+      reason: "Integration test ledger event",
+      idempotencyKey: values.id,
+      createdAt: values.createdAt,
+      updatedAt: values.createdAt,
+    });
+  }
+
+  it("creates one consolidated order, freezes cutoff eligibility, and records inactive-product skips", async () => {
+    const activeProduct = await Product.create({ name: "Generation Active Milk", pricePaise: 5000, quantity: 1, unit: "L", isActive: true });
+    const inactiveProduct = await Product.create({ name: "Generation Inactive Milk", pricePaise: 800, quantity: 1, unit: "L", isActive: false });
+    const eligibleUser = await createConsumer("Eligible Consumer");
+    const excludedUser = await createConsumer("Late Recharge Consumer");
+    const activeSub = await createSubscription(eligibleUser._id, activeProduct._id);
+    const unavailableSub = await createSubscription(eligibleUser._id, inactiveProduct._id);
+    const excludedSub = await createSubscription(excludedUser._id, activeProduct._id);
+    const negativeUser = await createConsumer("Negative Balance Consumer");
+    const negativeSub = await createSubscription(negativeUser._id, activeProduct._id);
+    const eligibleWallet = await Wallet.create({ userId: eligibleUser._id, balancePaise: 1 });
+    const excludedWallet = await Wallet.create({ userId: excludedUser._id, balancePaise: 100 });
+    const negativeWallet = await Wallet.create({ userId: negativeUser._id, balancePaise: -1 });
+    await createLedgerEntry(eligibleUser._id, eligibleWallet._id, {
+      id: "eligible-before-cutoff", delta: 1, balanceAfter: 1, createdAt: new Date(cutoffAt.getTime() - 1),
+    });
+    await createLedgerEntry(excludedUser._id, excludedWallet._id, {
+      id: "late-recharge", delta: 100, balanceAfter: 100, createdAt: new Date(cutoffAt.getTime() + 1),
+    });
+    await createLedgerEntry(negativeUser._id, negativeWallet._id, {
+      id: "negative-before-cutoff", delta: -1, balanceAfter: -1, createdAt: new Date(cutoffAt.getTime() - 1),
+    });
+
+    const [first, duplicate] = await Promise.all([generateOrders(triggerAt), generateOrders(triggerAt)]);
+    const order = await Order.findOne({ userId: eligibleUser._id, deliveryDate }).lean();
+    const eligibleItem = await OrderGenerationItem.findOne({ runId: first.run?._id, userId: eligibleUser._id }).lean();
+    const excludedItem = await OrderGenerationItem.findOne({ runId: first.run?._id, userId: excludedUser._id }).lean();
+
+    expect(first.acquired).not.toBe(duplicate.acquired);
+    expect((await Order.countDocuments({ deliveryDate }))).toBe(1);
+    expect(order).toMatchObject({
+      status: "scheduled",
+      totalAmountPaise: 10000,
+      items: [{ subscriptionId: activeSub._id, productId: activeProduct._id, unitPricePaise: 5000, lineTotalPaise: 10000 }],
+    });
+    expect(eligibleItem).toMatchObject({ walletBalancePaiseAtCutoff: 1, walletEligibleAtCutoff: true, status: "completed" });
+    expect(eligibleItem?.subscriptionResults).toEqual(expect.arrayContaining([
+      expect.objectContaining({ subscriptionId: unavailableSub._id, outcome: "skipped", reason: "product_unavailable" }),
+    ]));
+    expect(excludedItem).toMatchObject({ walletBalancePaiseAtCutoff: 0, walletEligibleAtCutoff: false, status: "completed" });
+    expect(excludedItem?.subscriptionResults).toEqual(expect.arrayContaining([
+      expect.objectContaining({ subscriptionId: excludedSub._id, outcome: "skipped", reason: "wallet_ineligible" }),
+    ]));
+    const negativeItem = await OrderGenerationItem.findOne({ runId: first.run?._id, userId: negativeUser._id }).lean();
+    expect(negativeItem).toMatchObject({ walletBalancePaiseAtCutoff: -1, walletEligibleAtCutoff: false, status: "completed" });
+    expect(negativeItem?.subscriptionResults).toEqual(expect.arrayContaining([
+      expect.objectContaining({ subscriptionId: negativeSub._id, outcome: "skipped", reason: "wallet_ineligible" }),
+    ]));
+    expect((await Wallet.findById(eligibleWallet._id).lean())?.balancePaise).toBe(1);
+
+    await Product.updateOne({ _id: activeProduct._id }, { $set: { pricePaise: 9000 } });
+    await generateOrders(triggerAt);
+    const unchangedOrder = await Order.findOne({ userId: eligibleUser._id, deliveryDate }).lean();
+    expect(unchangedOrder?.items[0].unitPricePaise).toBe(5000);
+    expect((await Subscription.findById(unavailableSub._id).lean())?.status).toBe("active");
+  });
+
+  it("retries only unresolved customer work and preserves prior results and cutoff snapshots", async () => {
+    const product = await Product.create({ name: "Retry Snapshot Milk", pricePaise: 700, quantity: 1, unit: "L", isActive: true });
+    const completedUser = await createConsumer("Already Generated Consumer");
+    await createSubscription(completedUser._id, product._id);
+    const completedWallet = await Wallet.create({ userId: completedUser._id, balancePaise: 1 });
+    await createLedgerEntry(completedUser._id, completedWallet._id, {
+      id: "completed-before-cutoff", delta: 1, balanceAfter: 1, createdAt: new Date(cutoffAt.getTime() - 1),
+    });
+
+    const user = await createConsumer("Retry Consumer");
+    await createSubscription(user._id, product._id);
+    const wallet = await Wallet.create({ userId: user._id, balancePaise: 1 });
+    await createLedgerEntry(user._id, wallet._id, {
+      id: "retry-before-cutoff", delta: 1, balanceAfter: 1, createdAt: new Date(cutoffAt.getTime() - 1),
+    });
+
+    const transient = Object.assign(new Error("temporary network interruption"), { name: "MongoNetworkError" });
+    const originalOrderCreate = Order.create.bind(Order);
+    let failedAttempts = 0;
+    const orderCreate = jest.spyOn(Order, "create");
+    orderCreate.mockImplementation((async (...args: any[]) => {
+      const documents = args[0] as Array<{ userId: unknown }>;
+      if (documents.some(({ userId }) => String(userId) === String(user._id)) && failedAttempts < 3) {
+        failedAttempts += 1;
+        throw transient;
+      }
+      return (originalOrderCreate as (...originalArgs: any[]) => Promise<unknown>)(...args);
+    }) as typeof Order.create);
+
+    const failed = await generateOrders(triggerAt);
+    orderCreate.mockRestore();
+    expect(failed.run).toMatchObject({ status: "failed_requires_admin_attention", attemptsInCycle: 3 });
+    const result = await OrderGenerationItem.findOne({ runId: failed.run?._id, userId: user._id }).lean();
+    expect(result).toMatchObject({ snapshotReady: true, walletBalancePaiseAtCutoff: 1, walletEligibleAtCutoff: true, status: "pending" });
+    expect(await Order.countDocuments({ deliveryDate })).toBe(1);
+    expect(await OrderGenerationItem.findOne({ runId: failed.run?._id, userId: completedUser._id, status: "completed" })).not.toBeNull();
+
+    await createLedgerEntry(user._id, wallet._id, {
+      id: "retry-after-cutoff-recharge", delta: 100, balanceAfter: 101, createdAt: new Date(cutoffAt.getTime() + 1),
+    });
+    const retried = await retryFailedOrderGeneration(String(failed.run?._id));
+    const order = await Order.findOne({ userId: user._id, deliveryDate }).lean();
+
+    expect(retried.run).toMatchObject({ status: "completed", retryCycle: 1, attemptsInCycle: 1, attemptCount: 4 });
+    expect(order).toMatchObject({ totalAmountPaise: 1400, items: [{ unitPricePaise: 700 }] });
+    expect((await Order.countDocuments({ deliveryDate }))).toBe(2);
+    expect(await OrderGenerationItem.findOne({ runId: failed.run?._id, userId: completedUser._id, status: "completed" })).not.toBeNull();
+  }, 15_000);
+
+  it("allows Admin retry after permanent subscription data is corrected", async () => {
+    const product = await Product.create({ name: "Corrected Subscription Milk", pricePaise: 500, quantity: 1, unit: "L", isActive: true });
+    const user = await createConsumer("Correctable Consumer");
+    const subscription = await createSubscription(user._id, product._id);
+    const wallet = await Wallet.create({ userId: user._id, balancePaise: 50 });
+    await createLedgerEntry(user._id, wallet._id, {
+      id: "correctable-before-cutoff", delta: 50, balanceAfter: 50, createdAt: new Date(cutoffAt.getTime() - 1),
+    });
+    await Subscription.collection.updateOne({ _id: subscription._id }, { $set: { frequency: "invalid_frequency" } });
+
+    const failed = await generateOrders(triggerAt);
+    expect(failed.run).toMatchObject({
+      status: "failed_requires_admin_attention",
+      attemptsInCycle: 1,
+      failureSummary: expect.stringContaining("unsupported frequency"),
+    });
+    expect(await OrderGenerationItem.findOne({ runId: failed.run?._id, userId: user._id, status: "failed" })).not.toBeNull();
+
+    await Subscription.collection.updateOne({ _id: subscription._id }, { $set: { frequency: "daily" } });
+    const retried = await retryFailedOrderGeneration(String(failed.run?._id));
+
+    expect(retried.run).toMatchObject({ status: "completed", retryCycle: 1, attemptsInCycle: 1, attemptCount: 2 });
+    expect(await Order.countDocuments({ userId: user._id, deliveryDate })).toBe(1);
+    expect(await OrderGenerationItem.findOne({ runId: failed.run?._id, userId: user._id, status: "completed" })).not.toBeNull();
+  }, 15_000);
+});
