@@ -3,6 +3,7 @@ import { AppError } from "../../middleware/error-handler";
 import { Product } from "../products/product.model";
 import { Settings } from "../settings/settings.model";
 import { Subscription, subscriptionFrequencies } from "./subscription.model";
+import { API_ERROR_CODES } from "@worli-dairy/shared";
 
 const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((date) => {
   const parsed = new Date(`${date}T00:00:00.000Z`);
@@ -59,17 +60,17 @@ export async function effectiveDate(now = new Date()): Promise<string> {
 
 async function requireActiveProduct(productId: string): Promise<void> {
   const product = await Product.findOne({ _id: productId, isActive: true }).lean();
-  if (!product) throw new AppError(422, "PRODUCT_UNAVAILABLE", "Selected product is missing or inactive");
+  if (!product) throw new AppError(422, API_ERROR_CODES.PRODUCT_UNAVAILABLE, "Selected product is missing or inactive");
 }
 
 async function ownedSubscription(userId: string, id: string) {
   const subscription = await Subscription.findOne({ _id: id, userId });
-  if (!subscription) throw new AppError(404, "SUBSCRIPTION_NOT_FOUND", "Subscription not found");
+  if (!subscription) throw new AppError(404, API_ERROR_CODES.SUBSCRIPTION_NOT_FOUND, "Subscription not found");
   return subscription;
 }
 
 function ensureActive(subscription: { status: string }): void {
-  if (subscription.status !== "active") throw new AppError(409, "SUBSCRIPTION_NOT_ACTIVE", "Subscription is not active");
+  if (subscription.status !== "active") throw new AppError(409, API_ERROR_CODES.SUBSCRIPTION_NOT_ACTIVE, "Subscription is not active");
 }
 
 type PendingChange = { effectiveDate: string; changes: Record<string, unknown> };
@@ -80,7 +81,7 @@ function pendingChanges(subscription: { pendingChanges?: PendingChange[] }): Pen
 
 function ensureNoPendingCancellation(subscription: { pendingChanges?: PendingChange[] }): void {
   if (pendingChanges(subscription).some(({ changes }) => changes.status === "cancelled")) {
-    throw new AppError(409, "CANCELLATION_PENDING", "Subscription cancellation is already scheduled");
+    throw new AppError(409, API_ERROR_CODES.CANCELLATION_PENDING, "Subscription cancellation is already scheduled");
   }
 }
 
@@ -102,7 +103,7 @@ export async function createSubscription(userId: string, input: z.infer<typeof s
   await requireActiveProduct(input.productId);
   const minimumDate = await effectiveDate();
   const startDate = input.startDate ?? minimumDate;
-  if (startDate < minimumDate) throw new AppError(400, "INVALID_START_DATE", "Start date must follow the subscription cutoff rule");
+  if (startDate < minimumDate) throw new AppError(400, API_ERROR_CODES.INVALID_START_DATE, "Start date must follow the subscription cutoff rule");
   const data = { ...input, startDate, ...(input.frequency === "weekdays" ? {} : { weekdays: undefined }), userId, status: "active" };
   return Subscription.create(data);
 }
@@ -123,9 +124,9 @@ export async function changeSubscription(userId: string, id: string, changes: z.
   const nextFrequency = changes.frequency ?? currentFrequency;
   const nextWeekdays = changes.weekdays ?? configuration.weekdays as number[] | undefined;
   if (nextFrequency === "weekdays" && (!nextWeekdays?.length || (changes.frequency === "weekdays" && currentFrequency !== "weekdays" && !changes.weekdays))) {
-    throw new AppError(400, "INVALID_WEEKDAYS", "Weekdays are required for weekdays frequency");
+    throw new AppError(400, API_ERROR_CODES.INVALID_WEEKDAYS, "Weekdays are required for weekdays frequency");
   }
-  if (nextFrequency !== "weekdays" && changes.weekdays) throw new AppError(400, "INVALID_WEEKDAYS", "Weekdays are only valid for weekdays frequency");
+  if (nextFrequency !== "weekdays" && changes.weekdays) throw new AppError(400, API_ERROR_CODES.INVALID_WEEKDAYS, "Weekdays are only valid for weekdays frequency");
   const normalizedChanges: Record<string, unknown> = { ...changes };
   if (changes.frequency && changes.frequency !== "weekdays" && currentFrequency === "weekdays") normalizedChanges.weekdays = [];
   const pending = pendingChanges(subscription);
@@ -146,9 +147,9 @@ export async function pauseSubscription(userId: string, id: string, range: z.inf
   ensureActive(subscription);
   ensureNoPendingCancellation(subscription);
   const appliesOn = await effectiveDate(now);
-  if (range.startDate < appliesOn) throw new AppError(400, "INVALID_PAUSE_DATE", "Pause must start on or after the effective date");
+  if (range.startDate < appliesOn) throw new AppError(400, API_ERROR_CODES.INVALID_PAUSE_DATE, "Pause must start on or after the effective date");
   if (subscription.pauseRanges.some((pause: { startDate: string; endDate: string }) => range.startDate <= pause.endDate && range.endDate >= pause.startDate)) {
-    throw new AppError(409, "PAUSE_OVERLAP", "Pause range overlaps an existing pause");
+    throw new AppError(409, API_ERROR_CODES.PAUSE_OVERLAP, "Pause range overlaps an existing pause");
   }
   subscription.pauseRanges.push(range);
   await subscription.save();
@@ -161,10 +162,10 @@ export async function resumeSubscription(userId: string, id: string, input: z.in
   ensureNoPendingCancellation(subscription);
   const minimumResumeDate = await effectiveDate(now);
   const resumeDate = input.date ?? minimumResumeDate;
-  if (resumeDate < minimumResumeDate) throw new AppError(400, "INVALID_RESUME_DATE", "Resume date must follow the subscription cutoff rule");
+  if (resumeDate < minimumResumeDate) throw new AppError(400, API_ERROR_CODES.INVALID_RESUME_DATE, "Resume date must follow the subscription cutoff rule");
   const pauses = subscription.pauseRanges as unknown as Array<{ startDate: string; endDate: string }>;
   const index = pauses.findIndex((range) => range.startDate <= resumeDate && resumeDate <= range.endDate);
-  if (index < 0) throw new AppError(409, "NOT_PAUSED", "Subscription is not paused on that date");
+  if (index < 0) throw new AppError(409, API_ERROR_CODES.NOT_PAUSED, "Subscription is not paused on that date");
   const nextEnd = addDays(resumeDate, -1);
   if (nextEnd < pauses[index].startDate) subscription.pauseRanges.splice(index, 1);
   else pauses[index].endDate = nextEnd;
@@ -177,7 +178,7 @@ export async function skipDelivery(userId: string, id: string, date: string, now
   ensureActive(subscription);
   ensureNoPendingCancellation(subscription);
   const appliesOn = await effectiveDate(now);
-  if (date < appliesOn) throw new AppError(400, "INVALID_SKIP_DATE", "Skipped date must follow the subscription cutoff rule");
+  if (date < appliesOn) throw new AppError(400, API_ERROR_CODES.INVALID_SKIP_DATE, "Skipped date must follow the subscription cutoff rule");
   if (!subscription.skippedDates.includes(date)) subscription.skippedDates.push(date);
   await subscription.save();
   return subscription;

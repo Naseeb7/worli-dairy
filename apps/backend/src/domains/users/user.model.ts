@@ -1,6 +1,7 @@
 import mongoose, { type InferSchemaType } from "mongoose";
+import { USER_ROLES } from "@worli-dairy/shared";
 
-export const userRoles = ["consumer", "rider", "admin"] as const;
+export const userRoles = USER_ROLES;
 const userSchema = new mongoose.Schema({
   name: { type: String, required: true, trim: true },
   phone: { type: String, required: true, unique: true, trim: true },

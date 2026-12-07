@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "main": "expo-router/entry",
   "dependencies": {
+    "@worli-dairy/shared": "*",
     "@expo/ui": "~58.1.0",
     "expo": "~58.1.1",
     "expo-constants": "~58.0.16",

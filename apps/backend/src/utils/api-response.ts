@@ -1,10 +1,5 @@
 import type { Response } from "express";
-
-export interface SuccessResponse<TData> {
-  success: true;
-  data: TData;
-  message?: string;
-}
+import type { ApiSuccessResponse } from "@worli-dairy/shared";
 
 export interface SuccessResponseOptions {
   statusCode?: number;
@@ -15,9 +10,9 @@ export function sendSuccess<TData>(
   res: Response,
   data: TData,
   options: SuccessResponseOptions = {},
-): Response<SuccessResponse<TData>> {
+): Response<ApiSuccessResponse<TData>> {
   const { statusCode = 200, message } = options;
-  const body: SuccessResponse<TData> = message === undefined
+  const body: ApiSuccessResponse<TData> = message === undefined
     ? { success: true, data }
     : { success: true, message, data };
 
