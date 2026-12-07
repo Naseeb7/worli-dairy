@@ -1,18 +1,33 @@
-import express from "express";
+import express, { type Express, type Router } from "express";
 import cors from "cors";
 import helmet from "helmet";
+import { apiRouter } from "./routes";
+import { errorHandler, notFoundHandler } from "./middleware/error-handler";
 
-const app = express();
+export function createApp(additionalApiRoutes?: Router): Express {
+  const app = express();
 
-app.use(helmet());
-app.use(cors());
-app.use(express.json());
+  app.use(helmet());
+  app.use(cors());
+  app.use(express.json());
 
-app.get("/health", (_req, res) => {
-  res.status(200).json({
-    status: "ok",
-    service: "worli-dairy-api",
+  app.get("/health", (_req, res) => {
+    res.status(200).json({
+      status: "ok",
+      service: "worli-dairy-api",
+    });
   });
-});
+
+  app.use("/api/v1", apiRouter);
+  if (additionalApiRoutes) {
+    app.use("/api/v1", additionalApiRoutes);
+  }
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+
+  return app;
+}
+
+const app = createApp();
 
 export default app;
