@@ -4,6 +4,7 @@ module.exports = {
   roots: ["<rootDir>/tests"],
   testMatch: ["**/*.test.ts"],
   clearMocks: true,
+  setupFiles: ["<rootDir>/tests/setup-env.ts"],
   transform: {
     "^.+\\.tsx?$": [
       "ts-jest",
