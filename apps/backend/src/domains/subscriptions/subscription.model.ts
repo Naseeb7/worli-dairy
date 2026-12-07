@@ -11,7 +11,7 @@ const pendingChangeSchema = new mongoose.Schema({
     productId: { type: mongoose.Schema.Types.ObjectId, ref: "Product" },
     quantity: { type: Number, min: 1 },
     frequency: { type: String, enum: subscriptionFrequencies },
-    weekdays: [{ type: Number, min: 1, max: 7 }],
+    weekdays: { type: [{ type: Number, min: 1, max: 7 }], default: undefined },
     status: { type: String, enum: ["cancelled"] },
   },
 }, { _id: false });
