@@ -3,6 +3,7 @@ import cors from "cors";
 import helmet from "helmet";
 import { apiRouter } from "./routes";
 import { errorHandler, notFoundHandler } from "./middleware/error-handler";
+import { sendSuccess } from "./utils/api-response";
 
 export function createApp(additionalApiRoutes?: Router): Express {
   const app = express();
@@ -12,10 +13,7 @@ export function createApp(additionalApiRoutes?: Router): Express {
   app.use(express.json());
 
   app.get("/health", (_req, res) => {
-    res.status(200).json({
-      status: "ok",
-      service: "worli-dairy-api",
-    });
+    sendSuccess(res, { status: "ok", service: "worli-dairy-api" });
   });
 
   app.use("/api/v1", apiRouter);

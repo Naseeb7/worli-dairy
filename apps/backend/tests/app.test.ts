@@ -4,11 +4,13 @@ import { z } from "zod";
 import { createApp } from "../src/app";
 import { AppError } from "../src/middleware/error-handler";
 import { validateRequest } from "../src/middleware/validate-request";
+import { sendSuccess } from "../src/utils/api-response";
 
 const testRoutes = Router();
 testRoutes.post("/test-validation", validateRequest(z.object({ body: z.object({ count: z.number() }) })), (_req, res) => {
   res.json({ success: true, data: null });
 });
+testRoutes.get("/test-success-helper", (_req, res) => sendSuccess(res, { result: "ok" }, { statusCode: 202, message: "Accepted" }));
 testRoutes.get("/test-app-error", () => { throw new AppError(409, "CONFLICT", "Already exists"); });
 testRoutes.get("/test-unexpected-error", () => { throw new Error("database password leaked"); });
 
@@ -18,7 +20,7 @@ describe("API foundation", () => {
   it("preserves the health endpoint", async () => {
     const response = await request(app).get("/health");
     expect(response.status).toBe(200);
-    expect(response.body).toEqual({ status: "ok", service: "worli-dairy-api" });
+    expect(response.body).toEqual({ success: true, data: { status: "ok", service: "worli-dairy-api" } });
   });
 
   it("serves the versioned API health route using the success envelope", async () => {
@@ -28,6 +30,12 @@ describe("API foundation", () => {
       success: true,
       data: { status: "ok", service: "worli-dairy-api" },
     });
+  });
+
+  it("formats success data, optional message, and status with the shared helper", async () => {
+    const response = await request(app).get("/api/v1/test-success-helper");
+    expect(response.status).toBe(202);
+    expect(response.body).toEqual({ success: true, message: "Accepted", data: { result: "ok" } });
   });
 
   it("returns a consistent not found error", async () => {
@@ -67,3 +75,4 @@ describe("API foundation", () => {
     });
   });
 });
+
