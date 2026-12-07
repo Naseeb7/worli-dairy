@@ -1,0 +1,21 @@
+{
+  "name": "worli-dairy",
+  "version": "1.0.0",
+  "private": true,
+  "packageManager": "npm@11.21.3",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "turbo run dev --parallel",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck"
+  },
+  "devDependencies": {
+    "turbo": "^2.11.14"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
+  }
+}
