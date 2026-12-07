@@ -7,6 +7,5 @@ const userSchema = new mongoose.Schema({
   role: { type: String, enum: userRoles, required: true },
   isActive: { type: Boolean, default: true },
 }, { timestamps: true });
-userSchema.index({ phone: 1 }, { unique: true });
 export type UserRecord = InferSchemaType<typeof userSchema>;
 export const User = mongoose.models.User || mongoose.model("User", userSchema);
