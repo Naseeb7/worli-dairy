@@ -19,7 +19,10 @@ const orderSchema = new mongoose.Schema({
   deliveryDate: { type: String, required: true, match: /^\d{4}-\d{2}-\d{2}$/ },
   generationRunId: { type: mongoose.Schema.Types.ObjectId, ref: "OrderGenerationRun", required: true },
   items: { type: [orderLineSchema], required: true, validate: (items: unknown[]) => items.length > 0 },
-  totalAmountPaise: { type: Number, required: true, min: 1, validate: Number.isSafeInteger },
+  subtotalAmountPaise: { type: Number, min: 1, validate: Number.isSafeInteger, immutable: true },
+  discountAmountPaise: { type: Number, min: 0, default: 0, validate: Number.isSafeInteger, immutable: true },
+  totalAmountPaise: { type: Number, required: true, min: 0, validate: Number.isSafeInteger, immutable: true },
+  offerRedemptionId: { type: mongoose.Schema.Types.ObjectId, ref: "OfferRedemption", immutable: true },
   status: { type: String, enum: [...ORDER_STATUSES], default: "scheduled", required: true },
   assignedRiderId: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
   assignedRouteId: { type: mongoose.Schema.Types.ObjectId, ref: "RiderRoute" },
@@ -33,6 +36,19 @@ const orderSchema = new mongoose.Schema({
   cancelledBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
   cancellationReason: { type: String, trim: true, maxlength: MAX_AUDIT_REASON_LENGTH },
 }, { timestamps: true });
+
+orderSchema.pre("validate", function () {
+  if (this.subtotalAmountPaise == null) return;
+  const subtotal = this.subtotalAmountPaise;
+  const discount = this.discountAmountPaise ?? 0;
+  if (!Number.isSafeInteger(subtotal) || !Number.isSafeInteger(discount) || discount > subtotal
+    || this.totalAmountPaise !== subtotal - discount) {
+    this.invalidate("totalAmountPaise", "Order payable total must equal subtotal less discount");
+  }
+  if (discount > 0 && !this.offerRedemptionId) {
+    this.invalidate("offerRedemptionId", "Discounted orders require an offer redemption reference");
+  }
+});
 
 orderSchema.index({ userId: 1, deliveryDate: 1 }, { unique: true });
 orderSchema.index({ deliveryDate: 1, status: 1 });

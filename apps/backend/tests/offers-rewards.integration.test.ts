@@ -73,6 +73,7 @@ integrationDescribe("Offers and rewards index integration", () => {
         startsAt: new Date("2026-01-01T00:00:00.000Z"),
         endsAt: new Date("2027-01-01T00:00:00.000Z"),
         perCustomerUsageLimit: 2,
+        transactionAmountPaise: 1000,
         appliedAmountPaise: 500,
       },
     };
@@ -125,7 +126,8 @@ integrationDescribe("Offers and rewards index integration", () => {
       userId: String(userId),
       transactionType: "order" as const,
       transactionId,
-      appliedAmountPaise: 250,
+      transactionAmountPaise: 1000,
+      appliedAmountPaise: 500,
     };
   }
 
@@ -187,10 +189,14 @@ integrationDescribe("Offers and rewards index integration", () => {
     const first = await inTransaction((session) => recordOfferRedemption(input, session));
     await Offer.updateOne({ _id: offer._id }, { $set: { status: "disabled", endsAt: new Date(Date.now() - 1_000) } });
 
-    const replay = await inTransaction((session) => recordOfferRedemption({ ...input, appliedAmountPaise: 999 }, session));
+    const replay = await inTransaction((session) => recordOfferRedemption(input, session));
     expect(first.replayed).toBe(false);
     expect(replay.replayed).toBe(true);
-    expect(replay.redemption.snapshot.appliedAmountPaise).toBe(250);
+    expect(replay.redemption.snapshot.appliedAmountPaise).toBe(500);
+    await expect(inTransaction((session) => recordOfferRedemption({ ...input, transactionAmountPaise: 1001 }, session)))
+      .rejects.toMatchObject({ statusCode: 409, code: "OFFER_REDEMPTION_CONFLICT" });
+    await expect(inTransaction((session) => recordOfferRedemption({ ...input, appliedAmountPaise: 499 }, session)))
+      .rejects.toMatchObject({ statusCode: 409, code: "OFFER_REDEMPTION_CONFLICT" });
     expect(await OfferCustomerUsage.findOne({ offerId: offer._id, userId: consumer._id }).lean()).toMatchObject({ usageCount: 1 });
   });
 

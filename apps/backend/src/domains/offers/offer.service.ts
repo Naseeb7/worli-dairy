@@ -64,8 +64,17 @@ export type OfferRedemptionInput = {
   userId: string;
   transactionType: "order" | "recharge";
   transactionId: mongoose.Types.ObjectId;
+  transactionAmountPaise: number;
   appliedAmountPaise: number;
 };
+
+export type OrderOfferCandidate = {
+  offerId: string;
+  transactionAmountPaise: number;
+  appliedAmountPaise: number;
+};
+
+export type RechargeOfferCandidate = OrderOfferCandidate;
 
 function notFound(): AppError {
   return new AppError(404, API_ERROR_CODES.OFFER_NOT_FOUND, "Offer not found");
@@ -77,6 +86,37 @@ function conflict(code: typeof API_ERROR_CODES[keyof typeof API_ERROR_CODES], me
 
 function isDuplicateKeyError(error: unknown): error is { code: number; keyPattern?: Record<string, number> } {
   return typeof error === "object" && error !== null && "code" in error && error.code === 11000;
+}
+
+export function calculateAppliedOfferAmountPaise(
+  offer: { valueType: "fixed_paise" | "percentage"; value: number },
+  transactionAmountPaise: number,
+): number {
+  if (!Number.isSafeInteger(transactionAmountPaise) || transactionAmountPaise <= 0
+    || !Number.isSafeInteger(offer.value) || offer.value <= 0) {
+    throw new AppError(400, API_ERROR_CODES.VALIDATION_ERROR, "Offer calculation amount and value must be positive safe integers");
+  }
+  if (offer.valueType === "fixed_paise") return Math.min(offer.value, transactionAmountPaise);
+  if (offer.value > 100) throw new AppError(400, API_ERROR_CODES.VALIDATION_ERROR, "Percentage offer value cannot exceed 100");
+  return Number((BigInt(transactionAmountPaise) * BigInt(offer.value)) / 100n);
+}
+
+export function calculateRechargeBonusPaise(
+  offer: { valueType: "fixed_paise" | "percentage"; value: number },
+  principalAmountPaise: number,
+): number {
+  if (!Number.isSafeInteger(principalAmountPaise) || principalAmountPaise <= 0
+    || !Number.isSafeInteger(offer.value) || offer.value <= 0
+    || (offer.valueType === "percentage" && offer.value > 100)) {
+    throw new AppError(400, API_ERROR_CODES.VALIDATION_ERROR, "Recharge bonus inputs must be valid positive safe integers");
+  }
+  const bonus = offer.valueType === "fixed_paise"
+    ? offer.value
+    : Number((BigInt(principalAmountPaise) * BigInt(offer.value)) / 100n);
+  if (!Number.isSafeInteger(bonus) || bonus < 0) {
+    throw new AppError(400, API_ERROR_CODES.VALIDATION_ERROR, "Recharge bonus is outside the supported safe integer range");
+  }
+  return bonus;
 }
 
 function offerDto(offer: Record<string, any>, now = new Date()): AdminOfferContract {
@@ -175,8 +215,9 @@ export async function getOfferUsageReport(offerId: string): Promise<OfferUsageRe
         _id: null,
         redemptionCount: { $sum: 1 },
         totalDiscountPaise: { $sum: { $cond: [{ $eq: ["$snapshot.type", "order_discount"] }, "$snapshot.appliedAmountPaise", 0] } },
+        totalRechargeBonusPaise: { $sum: { $cond: [{ $eq: ["$snapshot.type", "recharge_bonus"] }, "$snapshot.appliedAmountPaise", 0] } },
       } },
-      { $project: { _id: 0, redemptionCount: 1, totalDiscountPaise: 1 } },
+      { $project: { _id: 0, redemptionCount: 1, totalDiscountPaise: 1, totalRechargeBonusPaise: 1 } },
     ]),
     OfferRedemption.aggregate([
       { $match: { offerId: offer._id } },
@@ -184,16 +225,18 @@ export async function getOfferUsageReport(offerId: string): Promise<OfferUsageRe
         _id: "$userId",
         redemptionCount: { $sum: 1 },
         totalDiscountPaise: { $sum: { $cond: [{ $eq: ["$snapshot.type", "order_discount"] }, "$snapshot.appliedAmountPaise", 0] } },
+        totalRechargeBonusPaise: { $sum: { $cond: [{ $eq: ["$snapshot.type", "recharge_bonus"] }, "$snapshot.appliedAmountPaise", 0] } },
       } },
       { $sort: { _id: 1 } },
-      { $project: { _id: 0, userId: { $toString: "$_id" }, redemptionCount: 1, totalDiscountPaise: 1 } },
+      { $project: { _id: 0, userId: { $toString: "$_id" }, redemptionCount: 1, totalDiscountPaise: 1, totalRechargeBonusPaise: 1 } },
     ]),
   ]);
-  const totals = totalRows[0] as { redemptionCount: number; totalDiscountPaise: number } | undefined;
+  const totals = totalRows[0] as { redemptionCount: number; totalDiscountPaise: number; totalRechargeBonusPaise: number } | undefined;
   return {
     offerId,
     redemptionCount: totals?.redemptionCount ?? 0,
     totalDiscountPaise: totals?.totalDiscountPaise ?? 0,
+    totalRechargeBonusPaise: totals?.totalRechargeBonusPaise ?? 0,
     customers,
   };
 }
@@ -206,9 +249,14 @@ export async function getCustomerOfferUsage(offerId: string, userId: string) {
       _id: null,
       redemptionCount: { $sum: 1 },
       totalDiscountPaise: { $sum: { $cond: [{ $eq: ["$snapshot.type", "order_discount"] }, "$snapshot.appliedAmountPaise", 0] } },
+      totalRechargeBonusPaise: { $sum: { $cond: [{ $eq: ["$snapshot.type", "recharge_bonus"] }, "$snapshot.appliedAmountPaise", 0] } },
     } },
   ]);
-  return { offerId, userId, redemptionCount: report?.redemptionCount ?? 0, totalDiscountPaise: report?.totalDiscountPaise ?? 0 };
+  return {
+    offerId, userId, redemptionCount: report?.redemptionCount ?? 0,
+    totalDiscountPaise: report?.totalDiscountPaise ?? 0,
+    totalRechargeBonusPaise: report?.totalRechargeBonusPaise ?? 0,
+  };
 }
 
 async function assertEligible(
@@ -244,6 +292,99 @@ async function assertEligible(
   }
 }
 
+export async function selectBestOrderOffer(
+  userId: mongoose.Types.ObjectId,
+  transactionId: mongoose.Types.ObjectId,
+  transactionAmountPaise: number,
+  session: mongoose.ClientSession,
+  now = new Date(),
+): Promise<OrderOfferCandidate | null> {
+  if (!Number.isSafeInteger(transactionAmountPaise) || transactionAmountPaise <= 0) {
+    throw new AppError(400, API_ERROR_CODES.VALIDATION_ERROR, "Order subtotal must be a positive safe integer");
+  }
+
+  const user = await User.findOne({ _id: userId, role: "consumer", isActive: true }).session(session).lean();
+  if (!user) return null;
+
+  const offers = await Offer.find({
+    type: "order_discount",
+    status: { $in: ["scheduled", "active"] },
+    startsAt: { $lte: now },
+    endsAt: { $gt: now },
+  }).sort({ _id: 1 }).session(session).lean();
+  const candidates: Array<OrderOfferCandidate & { sortKey: string }> = [];
+
+  for (const offer of offers) {
+    if (offer.eligibilityAudience === "new_subscriber") {
+      const hasSubscription = await Subscription.exists({ userId }).session(session);
+      if (!hasSubscription) continue;
+      const hasPriorOrder = await Order.exists({ userId, _id: { $ne: transactionId } }).session(session);
+      if (hasPriorOrder) continue;
+      const priorNewSubscriberRedemption = await OfferRedemption.exists({
+        userId,
+        eligibilityKey: "new_subscriber",
+      }).session(session);
+      if (priorNewSubscriberRedemption) continue;
+    }
+
+    const usage = await OfferCustomerUsage.findOne({ offerId: offer._id, userId }).session(session).lean();
+    if ((usage?.usageCount ?? 0) >= offer.perCustomerUsageLimit) continue;
+    const appliedAmountPaise = calculateAppliedOfferAmountPaise(offer, transactionAmountPaise);
+    if (appliedAmountPaise === 0) continue;
+    candidates.push({ offerId: String(offer._id), transactionAmountPaise, appliedAmountPaise, sortKey: String(offer._id) });
+  }
+
+  candidates.sort((left, right) => right.appliedAmountPaise - left.appliedAmountPaise
+    || (left.sortKey < right.sortKey ? -1 : left.sortKey > right.sortKey ? 1 : 0));
+  const selected = candidates[0];
+  if (!selected) return null;
+  return {
+    offerId: selected.offerId,
+    transactionAmountPaise: selected.transactionAmountPaise,
+    appliedAmountPaise: selected.appliedAmountPaise,
+  };
+}
+
+export async function selectBestRechargeOffer(
+  userId: mongoose.Types.ObjectId,
+  transactionId: mongoose.Types.ObjectId,
+  principalAmountPaise: number,
+  session: mongoose.ClientSession,
+  now = new Date(),
+): Promise<RechargeOfferCandidate | null> {
+  if (!Number.isSafeInteger(principalAmountPaise) || principalAmountPaise <= 0) {
+    throw new AppError(400, API_ERROR_CODES.VALIDATION_ERROR, "Recharge amount must be a positive safe integer");
+  }
+  const user = await User.findOne({ _id: userId, role: "consumer", isActive: true }).session(session).lean();
+  if (!user) return null;
+  const offers = await Offer.find({
+    type: "recharge_bonus", status: { $in: ["scheduled", "active"] },
+    startsAt: { $lte: now }, endsAt: { $gt: now },
+  }).sort({ _id: 1 }).session(session).lean();
+  const candidates: Array<RechargeOfferCandidate & { sortKey: string }> = [];
+  for (const offer of offers) {
+    if (offer.eligibilityAudience === "new_subscriber") {
+      const hasSubscription = await Subscription.exists({ userId }).session(session);
+      const hasPriorOrder = await Order.exists({ userId }).session(session);
+      const priorRedemption = await OfferRedemption.exists({ userId, eligibilityKey: "new_subscriber" }).session(session);
+      if (!hasSubscription || hasPriorOrder || priorRedemption) continue;
+    }
+    const usage = await OfferCustomerUsage.findOne({ offerId: offer._id, userId }).session(session).lean();
+    if ((usage?.usageCount ?? 0) >= offer.perCustomerUsageLimit) continue;
+    const appliedAmountPaise = calculateRechargeBonusPaise(offer, principalAmountPaise);
+    if (appliedAmountPaise === 0) continue;
+    candidates.push({ offerId: String(offer._id), transactionAmountPaise: principalAmountPaise, appliedAmountPaise, sortKey: String(offer._id) });
+  }
+  candidates.sort((left, right) => right.appliedAmountPaise - left.appliedAmountPaise
+    || (left.sortKey < right.sortKey ? -1 : left.sortKey > right.sortKey ? 1 : 0));
+  const selected = candidates[0];
+  return selected ? {
+    offerId: selected.offerId,
+    transactionAmountPaise: selected.transactionAmountPaise,
+    appliedAmountPaise: selected.appliedAmountPaise,
+  } : null;
+}
+
 /**
  * Records an offer against a server-owned order/recharge inside the caller's transaction.
  * This function requires a session and deliberately does not start or commit a transaction.
@@ -260,15 +401,18 @@ export async function recordOfferRedemption(
   if (prior) {
     if (!mongoose.isValidObjectId(input.offerId) || !mongoose.isValidObjectId(input.userId)
       || String(prior.offerId) !== String(new mongoose.Types.ObjectId(input.offerId))
-      || String(prior.userId) !== String(new mongoose.Types.ObjectId(input.userId))) {
-      throw conflict(API_ERROR_CODES.OFFER_REDEMPTION_CONFLICT, "Transaction already has a different offer redemption");
+      || String(prior.userId) !== String(new mongoose.Types.ObjectId(input.userId))
+      || prior.snapshot.transactionAmountPaise !== input.transactionAmountPaise
+      || prior.snapshot.appliedAmountPaise !== input.appliedAmountPaise) {
+      throw conflict(API_ERROR_CODES.OFFER_REDEMPTION_CONFLICT, "Transaction already has a different offer redemption payload");
     }
     return { redemption: prior, replayed: true };
   }
 
   if (!mongoose.isValidObjectId(input.offerId) || !mongoose.isValidObjectId(input.userId)) throw notFound();
-  if (!Number.isSafeInteger(input.appliedAmountPaise) || input.appliedAmountPaise <= 0) {
-    throw new AppError(400, API_ERROR_CODES.VALIDATION_ERROR, "Applied offer amount must be a positive safe integer");
+  if (!Number.isSafeInteger(input.transactionAmountPaise) || input.transactionAmountPaise <= 0
+    || !Number.isSafeInteger(input.appliedAmountPaise) || input.appliedAmountPaise <= 0) {
+    throw new AppError(400, API_ERROR_CODES.VALIDATION_ERROR, "Offer transaction and applied amounts must be positive safe integers");
   }
   const normalizedInput = {
     ...input,
@@ -291,6 +435,12 @@ export async function recordOfferRedemption(
   }
 
   await assertEligible(offer, normalizedInput, now, session);
+  const calculatedAmountPaise = input.transactionType === "order"
+    ? calculateAppliedOfferAmountPaise(offer, input.transactionAmountPaise)
+    : calculateRechargeBonusPaise(offer, input.transactionAmountPaise);
+  if (calculatedAmountPaise !== input.appliedAmountPaise) {
+    throw conflict(API_ERROR_CODES.OFFER_REDEMPTION_CONFLICT, "Applied offer amount does not match the server calculation");
+  }
   const usage = await OfferCustomerUsage.findOneAndUpdate(
     { offerId: offer._id, userId: normalizedInput.userId },
     { $setOnInsert: { offerId: offer._id, userId: normalizedInput.userId } },
@@ -322,6 +472,7 @@ export async function recordOfferRedemption(
         startsAt: offer.startsAt,
         endsAt: offer.endsAt,
         perCustomerUsageLimit: offer.perCustomerUsageLimit,
+        transactionAmountPaise: input.transactionAmountPaise,
         appliedAmountPaise: input.appliedAmountPaise,
       },
     }], { session });

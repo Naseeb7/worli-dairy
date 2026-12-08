@@ -98,6 +98,71 @@ export async function recordDeliveryDebit(
   return { transaction: transaction.toObject(), replayed: false };
 }
 
+export async function recordRechargeCredits(
+  userId: mongoose.Types.ObjectId,
+  rechargeId: mongoose.Types.ObjectId,
+  principalAmountPaise: number,
+  bonusAmountPaise: number,
+  session: mongoose.ClientSession,
+) {
+  if (!Number.isSafeInteger(principalAmountPaise) || principalAmountPaise <= 0
+    || !Number.isSafeInteger(bonusAmountPaise) || bonusAmountPaise < 0) {
+    throw new AppError(409, API_ERROR_CODES.WALLET_BALANCE_LIMIT_EXCEEDED, "Recharge credit is outside the supported safe integer range");
+  }
+  const principalKey = `recharge:${String(rechargeId)}:principal`;
+  const bonusKey = `recharge:${String(rechargeId)}:bonus`;
+  const existingPrincipal = await WalletTransaction.findOne({ userId, idempotencyKey: principalKey }).session(session).lean();
+  const existingBonus = await WalletTransaction.findOne({ userId, idempotencyKey: bonusKey }).session(session).lean();
+  if (existingPrincipal || existingBonus) {
+    if (existingPrincipal?.type !== "recharge_principal_credit"
+      || existingPrincipal.amountPaise !== principalAmountPaise
+      || String(existingPrincipal.rechargeId) !== String(rechargeId)
+      || (bonusAmountPaise > 0 && (existingBonus?.type !== "recharge_bonus_credit"
+        || existingBonus.amountPaise !== bonusAmountPaise || String(existingBonus.rechargeId) !== String(rechargeId)))
+      || (bonusAmountPaise === 0 && existingBonus)) {
+      throw new AppError(409, API_ERROR_CODES.IDEMPOTENCY_KEY_CONFLICT, "Recharge ledger entries conflict with the settled payment");
+    }
+    return { principal: existingPrincipal, bonus: existingBonus, replayed: true };
+  }
+
+  const wallet = await getOrCreateWallet(String(userId), session);
+  if (!wallet) throw new Error("Wallet could not be initialized for recharge settlement");
+  const principalWallet = await Wallet.findOneAndUpdate(
+    { _id: wallet._id, balancePaise: { $gte: Number.MIN_SAFE_INTEGER, $lte: Number.MAX_SAFE_INTEGER - principalAmountPaise } },
+    { $inc: { balancePaise: principalAmountPaise } },
+    { returnDocument: "after", session, runValidators: true },
+  ).lean();
+  if (!principalWallet || !Number.isSafeInteger(principalWallet.balancePaise)) {
+    throw new AppError(409, API_ERROR_CODES.WALLET_BALANCE_LIMIT_EXCEEDED, "Recharge would exceed the safe wallet balance range");
+  }
+  const [principal] = await WalletTransaction.create([{
+    userId, walletId: principalWallet._id, rechargeId, type: "recharge_principal_credit",
+    amountPaise: principalAmountPaise, balanceDeltaPaise: principalAmountPaise,
+    balanceAfterPaise: principalWallet.balancePaise, reason: `Captured recharge principal ${String(rechargeId)}`,
+    idempotencyKey: principalKey,
+  }], { session });
+
+  let bonus: WalletTransactionRecord | undefined;
+  if (bonusAmountPaise > 0) {
+    const bonusWallet = await Wallet.findOneAndUpdate(
+      { _id: wallet._id, balancePaise: { $gte: Number.MIN_SAFE_INTEGER, $lte: Number.MAX_SAFE_INTEGER - bonusAmountPaise } },
+      { $inc: { balancePaise: bonusAmountPaise } },
+      { returnDocument: "after", session, runValidators: true },
+    ).lean();
+    if (!bonusWallet || !Number.isSafeInteger(bonusWallet.balancePaise)) {
+      throw new AppError(409, API_ERROR_CODES.WALLET_BALANCE_LIMIT_EXCEEDED, "Recharge bonus would exceed the safe wallet balance range");
+    }
+    const [bonusTransaction] = await WalletTransaction.create([{
+      userId, walletId: bonusWallet._id, rechargeId, type: "recharge_bonus_credit",
+      amountPaise: bonusAmountPaise, balanceDeltaPaise: bonusAmountPaise,
+      balanceAfterPaise: bonusWallet.balancePaise, reason: `Recharge promotional bonus ${String(rechargeId)}`,
+      idempotencyKey: bonusKey,
+    }], { session });
+    bonus = bonusTransaction.toObject() as WalletTransactionRecord;
+  }
+  return { principal: principal.toObject() as WalletTransactionRecord, bonus, replayed: false };
+}
+
 export async function getWallet(userId: string) {
   const wallet = await getOrCreateWallet(userId);
   return { balancePaise: wallet.balancePaise };

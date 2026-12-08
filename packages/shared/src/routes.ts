@@ -64,7 +64,10 @@ export interface UnassignedOrderContract {
   id: string;
   userId: string;
   deliveryDate: string;
+  subtotalAmountPaise?: number;
+  discountAmountPaise?: number;
   totalAmountPaise: number;
+  offerRedemptionId?: string;
   deliveryStatus: string;
   items: Array<{ productId: string; productName: string; quantity: number; unit: string }>;
 }

@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 import { Offer } from "../src/domains/offers/offer.model";
 import { OfferCustomerUsage } from "../src/domains/offers/offer-customer-usage.model";
 import { OfferRedemption } from "../src/domains/offers/offer-redemption.model";
+import { calculateRechargeBonusPaise } from "../src/domains/offers/offer.service";
 
 const ids = {
   user: new mongoose.Types.ObjectId(),
@@ -11,6 +12,12 @@ const ids = {
 };
 
 describe("offer model foundations", () => {
+  it("calculates recharge bonuses independently from capped order discounts with paise flooring", () => {
+    expect(calculateRechargeBonusPaise({ valueType: "fixed_paise", value: 15_000 }, 10_000)).toBe(15_000);
+    expect(calculateRechargeBonusPaise({ valueType: "percentage", value: 15 }, 101)).toBe(15);
+    expect(calculateRechargeBonusPaise({ valueType: "percentage", value: 100 }, Number.MAX_SAFE_INTEGER)).toBe(Number.MAX_SAFE_INTEGER);
+  });
+
   it("accepts configured offer types and rejects invalid percentage values and date ranges", async () => {
     const valid = new Offer({
       name: "New subscriber bonus",
@@ -74,6 +81,7 @@ describe("offer model foundations", () => {
         startsAt: new Date("2026-01-01T00:00:00.000Z"),
         endsAt: new Date("2026-02-01T00:00:00.000Z"),
         perCustomerUsageLimit: 1,
+        transactionAmountPaise: 1000,
         appliedAmountPaise: 500,
       },
     });
@@ -99,9 +107,11 @@ describe("offer model foundations", () => {
       updatedAt: new Date("2026-01-01T00:00:00.000Z"),
     });
     persisted.set("snapshot.value", 900);
+    persisted.set("snapshot.transactionAmountPaise", 900);
     persisted.set("snapshot.appliedAmountPaise", 900);
     persisted.set("eligibilityKey", undefined);
     expect(persisted.snapshot.value).toBe(500);
+    expect(persisted.snapshot.transactionAmountPaise).toBe(1000);
     expect(persisted.snapshot.appliedAmountPaise).toBe(500);
     expect(persisted.eligibilityKey).toBe("new_subscriber");
     expect(persisted.isModified()).toBe(false);

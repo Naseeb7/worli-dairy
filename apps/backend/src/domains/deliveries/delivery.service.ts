@@ -86,7 +86,10 @@ function stopDto(order: any, customer: any): DeliveryStopContract {
     deliveryDate: order.deliveryDate,
     deliveryStatus: order.deliveryStatus,
     ...(order.deliveredAt ? { deliveredAt: order.deliveredAt.toISOString() } : {}),
+    subtotalAmountPaise: order.subtotalAmountPaise ?? order.totalAmountPaise,
+    discountAmountPaise: order.discountAmountPaise ?? 0,
     totalAmountPaise: order.totalAmountPaise,
+    ...(order.offerRedemptionId ? { offerRedemptionId: String(order.offerRedemptionId) } : {}),
     items: orderLines(order),
     ...(order.notDeliveredReason ? { notDeliveredReason: order.notDeliveredReason } : {}),
     ...(order.assignedRiderId ? { assignedRiderId: String(order.assignedRiderId) } : {}),
@@ -249,7 +252,7 @@ export async function submitRiderDeliveryAction(
       );
       if (orderUpdate.modifiedCount !== 1) throw conflict("Delivery stop changed while recording the action");
 
-      if (onTime && input.outcome === "delivered") {
+      if (onTime && input.outcome === "delivered" && order.totalAmountPaise > 0) {
         await recordDeliveryDebit(order.userId, order._id, order.totalAmountPaise, session);
       }
       return { action: action.toObject(), replayed: false };
@@ -387,7 +390,9 @@ export async function reviewPendingDeliveryAction(orderId: string, adminId: stri
       );
       if (updatedOrder.modifiedCount !== 1) throw new AppError(409, API_ERROR_CODES.DELIVERY_REVIEW_CONFLICT, "Delivery review changed before it could be saved");
 
-      if (acceptedDelivery) await recordDeliveryDebit(order.userId, order._id, order.totalAmountPaise, session);
+      if (acceptedDelivery && order.totalAmountPaise > 0) {
+        await recordDeliveryDebit(order.userId, order._id, order.totalAmountPaise, session);
+      }
 
       const updatedAction = await DeliveryAction.findOneAndUpdate(
         { _id: action._id, status: "pending_review" },

@@ -388,7 +388,10 @@ export async function listUnassignedOrders(deliveryDate: string): Promise<Unassi
     id: String(order._id),
     userId: String(order.userId),
     deliveryDate: order.deliveryDate,
+      subtotalAmountPaise: order.subtotalAmountPaise ?? order.totalAmountPaise,
+      discountAmountPaise: order.discountAmountPaise ?? 0,
     totalAmountPaise: order.totalAmountPaise,
+      ...(order.offerRedemptionId ? { offerRedemptionId: String(order.offerRedemptionId) } : {}),
     deliveryStatus: order.deliveryStatus,
     items: order.items.map((item: any) => ({ productId: String(item.productId), productName: item.productName, quantity: item.productQuantity * item.subscriptionQuantity, unit: item.productUnit })),
   }));
