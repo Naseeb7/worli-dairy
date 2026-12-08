@@ -1,98 +1,51 @@
-import * as Device from 'expo-device';
-import { Platform, StyleSheet } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { Link } from 'expo-router';
+import { StyleSheet, View } from 'react-native';
 
-import { AnimatedIcon } from '@/components/animated-icon';
-import { HintRow } from '@/components/hint-row';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { WebBadge } from '@/components/web-badge';
-import { BottomTabInset, MaxContentWidth, Spacing } from '@/constants/theme';
+import { ActionButton } from '@/components/ui/action-button';
+import { AppScreen } from '@/components/ui/app-screen';
+import { Text } from '@/components/ui/text';
+import { USER_ROLES, type UserRole } from '@/types/api';
+import { useTheme } from '@/hooks/use-theme';
 
-function getDevMenuHint() {
-  if (Platform.OS === 'web') {
-    return <ThemedText type="small">use browser devtools</ThemedText>;
-  }
-  if (Device.isDevice) {
-    return (
-      <ThemedText type="small">
-        shake device or press <ThemedText type="code">m</ThemedText> in terminal
-      </ThemedText>
-    );
-  }
-  const shortcut = Platform.OS === 'android' ? 'cmd+m (or ctrl+m)' : 'cmd+d';
+const roleLabels: Record<UserRole, { title: string; description: string }> = {
+  consumer: { title: 'Consumer', description: 'Manage your dairy subscription and account.' },
+  rider: { title: 'Rider', description: 'Delivery tools will appear here when available.' },
+  admin: { title: 'Admin', description: 'Manage operations with the available admin tools.' },
+};
+const rolePaths: Record<UserRole, '/consumer' | '/rider' | '/admin'> = {
+  consumer: '/consumer',
+  rider: '/rider',
+  admin: '/admin',
+};
+
+export default function RoleEntryScreen() {
+  const theme = useTheme();
   return (
-    <ThemedText type="small">
-      press <ThemedText type="code">{shortcut}</ThemedText>
-    </ThemedText>
-  );
-}
-
-export default function HomeScreen() {
-  return (
-    <ThemedView style={styles.container}>
-      <SafeAreaView style={styles.safeArea}>
-        <ThemedView style={styles.heroSection}>
-          <AnimatedIcon />
-          <ThemedText type="title" style={styles.title}>
-            Welcome to&nbsp;Expo
-          </ThemedText>
-        </ThemedView>
-
-        <ThemedText type="code" style={styles.code}>
-          get started
-        </ThemedText>
-
-        <ThemedView type="backgroundElement" style={styles.stepContainer}>
-          <HintRow
-            title="Try editing"
-            hint={<ThemedText type="code">src/app/index.tsx</ThemedText>}
-          />
-          <HintRow title="Dev tools" hint={getDevMenuHint()} />
-          <HintRow
-            title="Fresh start"
-            hint={<ThemedText type="code">npm run reset-project</ThemedText>}
-          />
-        </ThemedView>
-
-        {Platform.OS === 'web' && <WebBadge />}
-      </SafeAreaView>
-    </ThemedView>
+    <AppScreen>
+      <View style={styles.intro}>
+        <Text variant="caption" style={{ color: theme.primary, fontWeight: '700', letterSpacing: 1.2 }}>WORLI DAIRY</Text>
+        <Text variant="title" style={{ color: theme.text }}>Choose your workspace</Text>
+        <Text style={{ color: theme.textSecondary }}>Role selection is a foundation placeholder until authentication is connected.</Text>
+      </View>
+      <View style={styles.roles}>
+        {USER_ROLES.map((role) => (
+          <Link key={role} href={rolePaths[role]} asChild>
+            <ActionButton title={roleLabels[role].title} style={StyleSheet.flatten([styles.roleButton, { backgroundColor: theme.backgroundElement, borderColor: theme.border }])}>
+              <View style={styles.roleContent}>
+                <Text variant="heading" style={{ color: theme.text }}>{roleLabels[role].title}</Text>
+                <Text style={{ color: theme.textSecondary }}>{roleLabels[role].description}</Text>
+              </View>
+            </ActionButton>
+          </Link>
+        ))}
+      </View>
+    </AppScreen>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    justifyContent: 'center',
-    flexDirection: 'row',
-  },
-  safeArea: {
-    flex: 1,
-    paddingHorizontal: Spacing.four,
-    alignItems: 'center',
-    gap: Spacing.three,
-    paddingBottom: BottomTabInset + Spacing.three,
-    maxWidth: MaxContentWidth,
-  },
-  heroSection: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    flex: 1,
-    paddingHorizontal: Spacing.four,
-    gap: Spacing.four,
-  },
-  title: {
-    textAlign: 'center',
-  },
-  code: {
-    textTransform: 'uppercase',
-  },
-  stepContainer: {
-    gap: Spacing.three,
-    alignSelf: 'stretch',
-    paddingHorizontal: Spacing.three,
-    paddingVertical: Spacing.four,
-    borderRadius: Spacing.four,
-  },
+  intro: { paddingTop: 56, gap: 12 },
+  roles: { gap: 12 },
+  roleButton: { minHeight: 112, alignItems: 'stretch', borderWidth: 1 },
+  roleContent: { gap: 6 },
 });
