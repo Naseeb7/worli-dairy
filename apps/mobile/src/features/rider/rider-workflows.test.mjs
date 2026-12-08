@@ -292,7 +292,38 @@ test('pending review stays queued locally until backend reports a resolved state
   await repository.reconcile('rider-1', [stop('pending_review')]);
   assert.equal((await repository.listForRider('rider-1')).length, 1);
   await repository.reconcile('rider-1', [stop('delivered')]);
-  assert.equal((await repository.listForRider('rider-1')).length, 0);
+  assert.equal((await repository.listForRider('rider-1')).length, 1);
+});
+
+test('reviewed actions reconcile only when decision and stop status match the reviewed outcome', async () => {
+  const { isAcknowledgedActionResolved } = await importTypeScript('./action-queue.ts');
+  const cases = [
+    { status: 'approved', reviewDecision: 'approved', outcome: 'delivered', stopStatus: 'delivered', expected: true },
+    { status: 'approved', reviewDecision: 'approved', outcome: 'delivered', stopStatus: 'not_delivered', expected: false },
+    { status: 'approved', reviewDecision: 'approved', outcome: 'not_delivered', stopStatus: 'not_delivered', expected: true },
+    { status: 'rejected', reviewDecision: 'rejected', outcome: 'delivered', stopStatus: 'not_delivered', expected: true },
+    { status: 'rejected', reviewDecision: 'rejected', outcome: 'delivered', stopStatus: 'delivered', expected: false },
+    { status: 'approved', reviewDecision: 'rejected', outcome: 'delivered', stopStatus: 'delivered', expected: false },
+    { status: 'rejected', reviewDecision: 'approved', outcome: 'delivered', stopStatus: 'not_delivered', expected: false },
+  ];
+
+  for (const scenario of cases) {
+    const request = scenario.outcome === 'delivered'
+      ? deliveredRequest()
+      : { idempotencyKey: 'key-one', outcome: 'not_delivered', reason: 'gate locked' };
+    const action = result(scenario.status, scenario.outcome).action;
+    action.reviewDecision = scenario.reviewDecision;
+    if (scenario.outcome === 'not_delivered') action.reason = 'gate locked';
+    const entry = {
+      state: 'acknowledged', orderId: 'order-1', riderId: 'rider-1', request, result: { action },
+    };
+
+    assert.equal(
+      isAcknowledgedActionResolved(entry, stop(scenario.stopStatus)),
+      scenario.expected,
+      `${scenario.status}/${scenario.reviewDecision}/${scenario.outcome} with ${scenario.stopStatus}`,
+    );
+  }
 });
 
 test('a normal acknowledgement reconciles only against matching backend status', async (t) => {

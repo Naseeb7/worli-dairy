@@ -227,9 +227,14 @@ export function isAcknowledgedActionResolved(
     || action.deviceTimestamp !== request.deviceTimestamp
     || !sameGps(action.gps, request.gps)) return false;
 
-  if (action.status === 'pending_review' || action.status === 'approved' || action.status === 'rejected') {
-    return (stop.deliveryStatus === 'delivered' || stop.deliveryStatus === 'not_delivered')
-      && (action.status === 'pending_review' || action.reviewDecision !== undefined);
+  if (action.status === 'pending_review') return false;
+
+  if (action.status === 'approved' || action.status === 'rejected') {
+    if (action.reviewDecision !== action.status) return false;
+    const expectedStatus = action.status === 'approved' && action.outcome === 'delivered'
+      ? 'delivered'
+      : 'not_delivered';
+    return stop.deliveryStatus === expectedStatus;
   }
 
   return stop.deliveryStatus === action.outcome;
