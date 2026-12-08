@@ -38,6 +38,14 @@ const subscriptionResultSchema = new mongoose.Schema({
   productSnapshot: { type: orderLineSchema },
 }, { _id: false });
 
+const addOnResultSchema = new mongoose.Schema({
+  addOnId: { type: mongoose.Schema.Types.ObjectId, ref: "AddOn", required: true },
+  productId: { type: mongoose.Schema.Types.ObjectId, ref: "Product", required: true },
+  outcome: { type: String, enum: ["included", "skipped"], required: true },
+  reason: { type: String, enum: ["product_unavailable", "wallet_ineligible"] },
+  productSnapshot: { type: orderLineSchema },
+}, { _id: false });
+
 const generationItemSchema = new mongoose.Schema({
   runId: { type: mongoose.Schema.Types.ObjectId, ref: "OrderGenerationRun", required: true },
   userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
@@ -47,6 +55,7 @@ const generationItemSchema = new mongoose.Schema({
   walletEligibleAtCutoff: { type: Boolean },
   orderId: { type: mongoose.Schema.Types.ObjectId, ref: "Order" },
   subscriptionResults: { type: [subscriptionResultSchema], default: [] },
+  addOnResults: { type: [addOnResultSchema], default: [] },
   failureSummary: { type: String },
   completedAt: { type: Date },
 }, { timestamps: true });

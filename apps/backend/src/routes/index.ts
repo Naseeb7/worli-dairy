@@ -11,6 +11,7 @@ import { adminDeliveryRoutes, internalDeliveryRoutes, riderDeliveryRoutes } from
 import routeRoutes from "../domains/routes/route.routes";
 import offerRoutes from "../domains/offers/offer.routes";
 import { adminPaymentRoutes } from "../domains/payments/payment.routes";
+import addOnRoutes from "../domains/orders/add-on.routes";
 
 export const apiRouter = Router();
 apiRouter.get("/health", (_req, res) => sendSuccess(res, { status: "ok", service: "worli-dairy-api" }));
@@ -21,6 +22,7 @@ apiRouter.use("/admin", routeRoutes);
 apiRouter.use("/products", productRoutes);
 apiRouter.use("/settings", settingsRoutes);
 apiRouter.use("/subscriptions", subscriptionRoutes);
+apiRouter.use("/add-ons", addOnRoutes);
 apiRouter.use("/wallet", walletRoutes);
 apiRouter.use("/admin", adminWalletRoutes);
 apiRouter.use("/admin", adminPaymentRoutes);

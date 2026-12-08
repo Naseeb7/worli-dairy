@@ -8,6 +8,7 @@ const settingsSchema = new mongoose.Schema({
   timezone: { type: String, default: DEFAULT_APP_SETTINGS.timezone, required: true },
   revisionCounter: { type: Number, default: 0, required: true, min: 0 },
   calendarSequence: { type: Number, default: 0, required: true, min: 0, validate: Number.isSafeInteger },
+  orderAdmissionSequence: { type: Number, default: 0, required: true, min: 0, validate: Number.isSafeInteger },
   calendarInitialized: { type: Boolean, default: false, required: true },
   lastCutoffAt: { type: Date },
   lastBusinessDate: { type: String, match: /^\d{4}-\d{2}-\d{2}$/ },

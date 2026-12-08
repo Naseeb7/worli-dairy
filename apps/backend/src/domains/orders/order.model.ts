@@ -3,7 +3,8 @@ import { DELIVERY_NOT_DELIVERED_REASONS, DELIVERY_STATUSES, ORDER_STATUSES } fro
 import { MAX_AUDIT_REASON_LENGTH } from "../../utils/validation-limits";
 
 export const orderLineSchema = new mongoose.Schema({
-  subscriptionId: { type: mongoose.Schema.Types.ObjectId, ref: "Subscription", required: true },
+  subscriptionId: { type: mongoose.Schema.Types.ObjectId, ref: "Subscription" },
+  addOnId: { type: mongoose.Schema.Types.ObjectId, ref: "AddOn" },
   productId: { type: mongoose.Schema.Types.ObjectId, ref: "Product", required: true },
   productName: { type: String, required: true },
   productQuantity: { type: Number, required: true, min: 1 },
@@ -12,6 +13,11 @@ export const orderLineSchema = new mongoose.Schema({
   unitPricePaise: { type: Number, required: true, min: 1, validate: Number.isSafeInteger },
   lineTotalPaise: { type: Number, required: true, min: 1, validate: Number.isSafeInteger },
 }, { _id: false });
+orderLineSchema.pre("validate", function () {
+  if ((!this.subscriptionId && !this.addOnId) || (this.subscriptionId && this.addOnId)) {
+    this.invalidate("subscriptionId", "An order line must reference exactly one subscription or add-on");
+  }
+});
 export type OrderLineSnapshot = InferSchemaType<typeof orderLineSchema>;
 
 const orderSchema = new mongoose.Schema({
