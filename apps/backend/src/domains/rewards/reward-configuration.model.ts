@@ -9,7 +9,7 @@ const rewardMilestoneSchema = new mongoose.Schema({
 }, { _id: false });
 
 const rewardConfigurationSchema = new mongoose.Schema({
-  _id: { type: String, default: "default", required: true },
+  _id: { type: String, enum: ["default"], default: "default", required: true },
   revision: { type: Number, required: true, default: 1, min: 1, validate: Number.isSafeInteger },
   milestones: {
     type: [rewardMilestoneSchema],

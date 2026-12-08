@@ -59,26 +59,52 @@ describe("offer model foundations", () => {
     ]);
   });
 
-  it("validates immutable redemption snapshots", async () => {
-    const redemption = new OfferRedemption({
+  const redemptionInput = (audience: "all_customers" | "new_subscriber", eligibilityKey?: "new_subscriber") => ({
       offerId: ids.offer,
       userId: ids.user,
       transactionType: "order",
       transactionId: ids.order,
-      eligibilityKey: "new_subscriber",
+      ...(eligibilityKey ? { eligibilityKey } : {}),
       snapshot: {
-        name: "New subscriber bonus",
+        name: audience === "new_subscriber" ? "New subscriber offer" : "General offer",
         type: "order_discount",
         valueType: "fixed_paise",
         value: 500,
-        eligibilityAudience: "new_subscriber",
+        eligibilityAudience: audience,
         startsAt: new Date("2026-01-01T00:00:00.000Z"),
         endsAt: new Date("2026-02-01T00:00:00.000Z"),
         perCustomerUsageLimit: 1,
         appliedAmountPaise: 500,
       },
     });
-    await expect(redemption.validate()).resolves.toBeUndefined();
+
+  it("accepts ordinary and keyed new-subscriber redemption snapshots separately", async () => {
+    const ordinary = new OfferRedemption(redemptionInput("all_customers"));
+    const newSubscriber = new OfferRedemption(redemptionInput("new_subscriber", "new_subscriber"));
+    await expect(ordinary.validate()).resolves.toBeUndefined();
+    await expect(newSubscriber.validate()).resolves.toBeUndefined();
+
+    const missingKey = new OfferRedemption(redemptionInput("new_subscriber"));
+    await expect(missingKey.validate()).rejects.toMatchObject({ errors: { eligibilityKey: expect.anything() } });
+
+    const extraKey = new OfferRedemption(redemptionInput("all_customers", "new_subscriber"));
+    await expect(extraKey.validate()).rejects.toMatchObject({ errors: { eligibilityKey: expect.anything() } });
+  });
+
+  it("does not permit changing persisted immutable snapshot fields through document setters", () => {
+    const persisted = OfferRedemption.hydrate({
+      _id: new mongoose.Types.ObjectId(),
+      ...redemptionInput("new_subscriber", "new_subscriber"),
+      createdAt: new Date("2026-01-01T00:00:00.000Z"),
+      updatedAt: new Date("2026-01-01T00:00:00.000Z"),
+    });
+    persisted.set("snapshot.value", 900);
+    persisted.set("snapshot.appliedAmountPaise", 900);
+    persisted.set("eligibilityKey", undefined);
+    expect(persisted.snapshot.value).toBe(500);
+    expect(persisted.snapshot.appliedAmountPaise).toBe(500);
+    expect(persisted.eligibilityKey).toBe("new_subscriber");
+    expect(persisted.isModified()).toBe(false);
     expect(OfferRedemption.schema.path("snapshot").schema.path("value").options.immutable).toBe(true);
   });
 });

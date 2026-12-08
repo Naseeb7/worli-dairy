@@ -22,6 +22,15 @@ const offerRedemptionSchema = new mongoose.Schema({
   snapshot: { type: redemptionSnapshotSchema, required: true, immutable: true },
 }, { timestamps: true, versionKey: false, strict: "throw" });
 
+offerRedemptionSchema.pre("validate", function () {
+  const requiresNewSubscriberKey = this.snapshot?.eligibilityAudience === "new_subscriber";
+  if (requiresNewSubscriberKey && this.eligibilityKey !== "new_subscriber") {
+    this.invalidate("eligibilityKey", "New-subscriber redemptions require the new_subscriber eligibility key");
+  } else if (!requiresNewSubscriberKey && this.eligibilityKey !== undefined) {
+    this.invalidate("eligibilityKey", "Ordinary redemptions must not have an eligibility key");
+  }
+});
+
 offerRedemptionSchema.index({ transactionType: 1, transactionId: 1 }, { unique: true });
 offerRedemptionSchema.index(
   { userId: 1, eligibilityKey: 1 },
