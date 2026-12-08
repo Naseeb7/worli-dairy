@@ -1,11 +1,13 @@
 import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 
+import type { UserRole } from '@/types/api';
 import { getCurrentUser, verifyOtp, type CurrentUser } from './api';
+import { hasExpectedRole, roleDisplayName } from './role-access';
 
 type Session = {
   accessToken: string | null;
   user: CurrentUser | null;
-  signIn(phone: string, otp: string): Promise<void>;
+  signIn(phone: string, otp: string, expectedRole: UserRole): Promise<void>;
   signOut(): void;
 };
 
@@ -18,11 +20,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const session = useMemo<Session>(() => ({
     accessToken,
     user,
-    async signIn(phone, otp) {
+    async signIn(phone, otp, expectedRole) {
       const token = await verifyOtp(phone, otp);
       const currentUser = await getCurrentUser(token);
-      if (currentUser.role !== 'consumer') {
-        throw new Error('This account does not have Consumer access.');
+      if (!hasExpectedRole(currentUser.role, expectedRole)) {
+        throw new Error(`This account does not have ${roleDisplayName(expectedRole)} access.`);
       }
       setAccessToken(token);
       setUser(currentUser);
