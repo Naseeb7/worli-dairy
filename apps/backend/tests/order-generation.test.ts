@@ -3,7 +3,10 @@ import { randomUUID } from "node:crypto";
 import { env } from "../src/config/env";
 import { Order } from "../src/domains/orders/order.model";
 import { OrderGenerationItem, OrderGenerationRun } from "../src/domains/orders/order-generation.model";
-import { generateOrders, generationContextAt, retryFailedOrderGeneration } from "../src/domains/orders/order-generation.service";
+import {
+  assertBackfillEligible, backfillMissedOrderGeneration, generateOrders, generationContextAt,
+  generationCutoffHasPassed, retryFailedOrderGeneration,
+} from "../src/domains/orders/order-generation.service";
 import { Product } from "../src/domains/products/product.model";
 import { BusinessCutoffEvent, Settings, SettingsRevision } from "../src/domains/settings/settings.model";
 import { Subscription } from "../src/domains/subscriptions/subscription.model";
@@ -32,6 +35,37 @@ describe("generation business time", () => {
     const context = generationContextAt(now, "20:00", "UTC");
     expect(context.deliveryDate).toBe("2026-12-09");
     expect(context.cutoffAt.toISOString()).toBe("2026-12-08T20:00:00.000Z");
+  });
+
+  it("does not allow a new scheduler run before the current cutoff, but allows it at the boundary", () => {
+    const context = {
+      deliveryDate: "2026-12-09",
+      cutoffAt: new Date("2026-12-07T14:30:00.000Z"),
+      settingsRevision: 0,
+      settingsSnapshot: { subscriptionCutoff: "20:00", riderLockout: "07:00", timezone: "Asia/Kolkata" },
+    };
+    expect(generationCutoffHasPassed(new Date("2026-12-08T14:29:00.000Z"), context)).toBe(false);
+    expect(generationCutoffHasPassed(new Date("2026-12-08T14:30:00.000Z"), {
+      ...context, cutoffAt: new Date("2026-12-08T14:30:00.000Z"),
+    })).toBe(true);
+  });
+
+  it("allows only the latest missed delivery date before its lockout for Admin backfill", () => {
+    const context = {
+      deliveryDate: "2026-12-09",
+      cutoffAt: new Date("2026-12-08T14:30:00.000Z"),
+      settingsRevision: 0,
+      settingsSnapshot: { subscriptionCutoff: "20:00", riderLockout: "07:00", timezone: "Asia/Kolkata" },
+    };
+    expect(() => assertBackfillEligible("2026-12-09", new Date("2026-12-09T01:29:00.000Z"), context, false)).not.toThrow();
+    expect(() => assertBackfillEligible("2026-12-09", new Date("2026-12-09T01:30:00.000Z"), context, false))
+      .toThrow(expect.objectContaining({ code: "ORDER_GENERATION_BACKFILL_NOT_ALLOWED" }));
+    expect(() => assertBackfillEligible("2026-12-08", new Date("2026-12-09T01:00:00.000Z"), context, false))
+      .toThrow(expect.objectContaining({ code: "ORDER_GENERATION_BACKFILL_NOT_ALLOWED" }));
+    expect(() => assertBackfillEligible("2026-12-09", new Date("2026-12-09T01:00:00.000Z"), context, true))
+      .toThrow(expect.objectContaining({ code: "ORDER_GENERATION_BACKFILL_NOT_ALLOWED" }));
+    expect(() => assertBackfillEligible("2026-12-09", new Date("2026-12-08T14:29:00.000Z"), context, false))
+      .toThrow(expect.objectContaining({ code: "ORDER_GENERATION_BACKFILL_NOT_ALLOWED" }));
   });
 });
 
@@ -160,6 +194,23 @@ integrationDescribe("order generation integration", () => {
     const unchangedOrder = await Order.findOne({ userId: eligibleUser._id, deliveryDate }).lean();
     expect(unchangedOrder?.items[0].unitPricePaise).toBe(5000);
     expect((await Subscription.findById(unavailableSub._id).lean())?.status).toBe("active");
+  });
+
+  it("gates scheduler creation before cutoff and only backfills the latest missing date once", async () => {
+    await expect(generateOrders(new Date(cutoffAt.getTime() - 1)))
+      .rejects.toMatchObject({ code: "ORDER_GENERATION_NOT_DUE", statusCode: 409 });
+    expect(await OrderGenerationRun.countDocuments({})).toBe(0);
+
+    const result = await backfillMissedOrderGeneration(deliveryDate, triggerAt);
+    expect(result.run).toMatchObject({
+      businessDate: deliveryDate,
+      cutoffAt,
+      settingsRevision: 0,
+      status: "completed",
+    });
+    await expect(backfillMissedOrderGeneration(deliveryDate, triggerAt))
+      .rejects.toMatchObject({ code: "ORDER_GENERATION_BACKFILL_NOT_ALLOWED", statusCode: 409 });
+    expect(await OrderGenerationRun.countDocuments({ businessDate: deliveryDate })).toBe(1);
   });
 
   it("retries only unresolved customer work and preserves prior results and cutoff snapshots", async () => {

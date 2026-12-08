@@ -6,7 +6,7 @@ import { authenticateOrderGenerationTrigger } from "../../middleware/authenticat
 import { AppError } from "../../middleware/error-handler";
 import { getValidated, validateRequest } from "../../middleware/validate-request";
 import { sendSuccess } from "../../utils/api-response";
-import { generateOrders, retryFailedOrderGeneration } from "./order-generation.service";
+import { backfillMissedOrderGeneration, generateOrders, retryFailedOrderGeneration } from "./order-generation.service";
 import { cancelScheduledOrder, getOrderGenerationRun, listOrdersForDate } from "./order-operations.service";
 
 const schedulerRouter = Router();
@@ -17,6 +17,7 @@ const businessDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 });
 const runParams = z.object({ params: z.object({ runId: objectId }) });
+const backfillBody = z.object({ body: z.object({ deliveryDate: businessDate }) });
 const orderParams = z.object({ params: z.object({ orderId: objectId }) });
 const ordersQuery = z.object({ query: z.object({ deliveryDate: businessDate }) });
 
@@ -37,6 +38,10 @@ schedulerRouter.post("/order-generation", authenticateOrderGenerationTrigger, as
 });
 
 adminRouter.use(authenticate, authorizeRole("admin"));
+adminRouter.post("/order-generation/backfill", validateRequest(backfillBody), async (req, res) => {
+  const { body } = getValidated<z.infer<typeof backfillBody>>(req);
+  sendSuccess(res, publicGenerationResult(await backfillMissedOrderGeneration(body.deliveryDate)));
+});
 adminRouter.get("/order-generation-runs/:runId", validateRequest(runParams), async (req, res) => {
   const { params } = getValidated<z.infer<typeof runParams>>(req);
   sendSuccess(res, await getOrderGenerationRun(params.runId));

@@ -11,6 +11,10 @@ jest.mock("../src/domains/orders/order-generation.service", () => ({
     acquired: true,
     run: { _id: "507f1f77bcf86cd799439011", businessDate: "2026-12-09", status: "completed", leaseToken: "private" },
   })),
+  backfillMissedOrderGeneration: jest.fn(async () => ({
+    acquired: true,
+    run: { _id: "507f1f77bcf86cd799439011", businessDate: "2026-12-09", status: "completed", leaseToken: "private" },
+  })),
   retryFailedOrderGeneration: jest.fn(async () => ({
     acquired: true,
     run: { _id: "507f1f77bcf86cd799439011", businessDate: "2026-12-09", status: "completed", leaseToken: "private" },
@@ -57,6 +61,24 @@ describe("order operation APIs", () => {
     expect(response.status).toBe(200);
     expect(response.body.data.run.status).toBe("completed");
     expect(response.body.data.run.leaseToken).toBeUndefined();
+  });
+
+  it("restricts backfill to Admin and validates the requested business date", async () => {
+    const denied = await request(app).post("/api/v1/admin/order-generation/backfill")
+      .set("authorization", `Bearer ${consumerToken}`).send({ deliveryDate: "2026-12-09" });
+    expect(denied.status).toBe(403);
+    expect(denied.body.error.code).toBe("FORBIDDEN");
+
+    const invalid = await request(app).post("/api/v1/admin/order-generation/backfill")
+      .set("authorization", `Bearer ${adminToken}`).send({ deliveryDate: "2026-02-30" });
+    expect(invalid.status).toBe(400);
+    expect(invalid.body.error.code).toBe("VALIDATION_ERROR");
+
+    const allowed = await request(app).post("/api/v1/admin/order-generation/backfill")
+      .set("authorization", `Bearer ${adminToken}`).send({ deliveryDate: "2026-12-09" });
+    expect(allowed.status).toBe(200);
+    expect(allowed.body.data.run).toMatchObject({ businessDate: "2026-12-09", status: "completed" });
+    expect(allowed.body.data.run.leaseToken).toBeUndefined();
   });
 
   it("validates order date filters and lists orders for Admin", async () => {

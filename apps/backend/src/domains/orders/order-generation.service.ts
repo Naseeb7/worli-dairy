@@ -103,6 +103,28 @@ export function generationContextAt(now: Date, cutoff: string, timezone: string)
   return { deliveryDate, cutoffAt };
 }
 
+export function generationCutoffHasPassed(now: Date, context: GenerationRunContext): boolean {
+  const eventLocalDate = businessTimeAt(context.cutoffAt, context.settingsSnapshot.timezone).date;
+  const currentLocal = businessTimeAt(now, context.settingsSnapshot.timezone);
+  if (currentLocal.date !== eventLocalDate) return false;
+  const currentCutoff = instantAtBusinessTime(currentLocal.date, context.settingsSnapshot.subscriptionCutoff, context.settingsSnapshot.timezone);
+  return now.getTime() >= currentCutoff.getTime();
+}
+
+export function assertBackfillEligible(
+  deliveryDate: string,
+  now: Date,
+  context: GenerationRunContext,
+  runExists: boolean,
+): void {
+  const reject = () => {
+    throw new AppError(409, API_ERROR_CODES.ORDER_GENERATION_BACKFILL_NOT_ALLOWED, "The requested delivery date is not eligible for backfill");
+  };
+  if (deliveryDate !== context.deliveryDate || context.cutoffAt.getTime() > now.getTime() || runExists) reject();
+  const lockoutAt = instantAtBusinessTime(deliveryDate, context.settingsSnapshot.riderLockout, context.settingsSnapshot.timezone);
+  if (now.getTime() >= lockoutAt.getTime()) reject();
+}
+
 async function findOrCreateRun(context: GenerationRunContext) {
   try {
     return await OrderGenerationRun.findOneAndUpdate(
@@ -124,6 +146,26 @@ async function findOrCreateRun(context: GenerationRunContext) {
     const existing = await OrderGenerationRun.findOne({ businessDate: context.deliveryDate }).lean();
     if (!existing) throw error;
     return existing;
+  }
+}
+
+async function createBackfillRun(context: GenerationRunContext) {
+  try {
+    return (await OrderGenerationRun.create({
+      businessDate: context.deliveryDate,
+      cutoffAt: context.cutoffAt,
+      settingsRevision: context.settingsRevision,
+      settingsSnapshot: context.settingsSnapshot,
+      status: "running",
+      attemptCount: 0,
+      attemptsInCycle: 0,
+      retryCycle: 0,
+    })).toObject();
+  } catch (error) {
+    if (isDuplicateKeyError(error)) {
+      throw new AppError(409, API_ERROR_CODES.ORDER_GENERATION_BACKFILL_NOT_ALLOWED, "A generation run already exists for this delivery date");
+    }
+    throw error;
   }
 }
 
@@ -468,8 +510,32 @@ export async function generateOrders(now = new Date()): Promise<RunOutcome> {
     throw new AppError(500, API_ERROR_CODES.SETTINGS_UNAVAILABLE, "Business cutoff settings are invalid");
   }
 
-  const run = await findOrCreateRun(context);
+  const existing = await OrderGenerationRun.findOne({ businessDate: context.deliveryDate }).lean();
+  if (!existing && !generationCutoffHasPassed(now, context)) {
+    throw new AppError(409, API_ERROR_CODES.ORDER_GENERATION_NOT_DUE, "Order generation is not due until the current business cutoff");
+  }
+  const run = existing ?? await findOrCreateRun(context);
   if (!run || run.status !== "running") return { run, acquired: false };
+  const claim = await claimRun(run, now);
+  if (!claim) {
+    const current = await OrderGenerationRun.findById(run._id).lean();
+    return { run: current, acquired: false };
+  }
+  return executeClaimedRun(claim.run, claim.leaseToken);
+}
+
+export async function backfillMissedOrderGeneration(deliveryDate: string, now = new Date()): Promise<RunOutcome> {
+  let context: GenerationRunContext;
+  try {
+    context = await getGenerationCutoffContext(now);
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    throw new AppError(500, API_ERROR_CODES.SETTINGS_UNAVAILABLE, "Business cutoff settings are invalid");
+  }
+  const existing = await OrderGenerationRun.exists({ businessDate: deliveryDate });
+  assertBackfillEligible(deliveryDate, now, context, Boolean(existing));
+
+  const run = await createBackfillRun(context);
   const claim = await claimRun(run, now);
   if (!claim) {
     const current = await OrderGenerationRun.findById(run._id).lean();
