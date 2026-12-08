@@ -70,7 +70,9 @@ export default function ConsumerWalletScreen() {
             </Text>
           </View>
           <Text>{transaction.reason}</Text>
-          <Text style={{ color: theme.textSecondary }}>{new Date(transaction.createdAt).toLocaleString()}</Text>
+          <Text style={{ color: theme.textSecondary }}>
+            {new Date(transaction.createdAt).toLocaleString(undefined, { timeZone: 'Asia/Kolkata' })}
+          </Text>
         </View>
       ))}
     </AppScreen>
