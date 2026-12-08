@@ -2,11 +2,13 @@ jest.mock("../src/domains/users/user.model", () => ({ User: { updateOne: jest.fn
 jest.mock("../src/domains/routes/rider-route.model", () => ({ RiderRoute: { updateOne: jest.fn(), findOne: jest.fn() } }));
 jest.mock("../src/domains/products/product.model", () => ({ Product: { updateOne: jest.fn() } }));
 jest.mock("../src/domains/settings/settings.model", () => ({ Settings: { updateOne: jest.fn().mockResolvedValue({}) } }));
+jest.mock("../src/domains/rewards/reward-configuration.model", () => ({ RewardConfiguration: { updateOne: jest.fn().mockResolvedValue({}) } }));
 jest.mock("../src/domains/settings/business-calendar.service", () => ({ ensureSettingsBaseline: jest.fn().mockResolvedValue(undefined) }));
 import { User } from "../src/domains/users/user.model";
 import { RiderRoute } from "../src/domains/routes/rider-route.model";
 import { Product } from "../src/domains/products/product.model";
 import { Settings } from "../src/domains/settings/settings.model";
+import { RewardConfiguration } from "../src/domains/rewards/reward-configuration.model";
 import { ensureSettingsBaseline } from "../src/domains/settings/business-calendar.service";
 import { seedCoreData } from "../src/seed/seed";
 
@@ -65,6 +67,7 @@ describe("seedCoreData", () => {
     expect(RiderRoute.updateOne).toHaveBeenCalledTimes(4);
     expect(Product.updateOne).toHaveBeenCalledTimes(12);
     expect(Settings.updateOne).toHaveBeenCalledTimes(2);
+    expect(RewardConfiguration.updateOne).toHaveBeenCalledTimes(2);
     expect(ensureSettingsBaseline).toHaveBeenCalledTimes(2);
     expect(users.get("9000000001")).toMatchObject({
       phone: "9000000001",
@@ -96,6 +99,21 @@ describe("seedCoreData", () => {
     expect(Settings.updateOne).toHaveBeenCalledWith(
       { _id: "app" },
       { $setOnInsert: { subscriptionCutoff: "20:00", riderLockout: "07:00", timezone: "Asia/Kolkata" } },
+      { upsert: true },
+    );
+    expect(RewardConfiguration.updateOne).toHaveBeenCalledWith(
+      { _id: "default" },
+      {
+        $setOnInsert: {
+          _id: "default",
+          revision: 1,
+          milestones: [7, 30, 90].map((deliveryCount) => ({
+            deliveryCount,
+            rewardType: "wallet_credit",
+            enabled: false,
+          })),
+        },
+      },
       { upsert: true },
     );
   });

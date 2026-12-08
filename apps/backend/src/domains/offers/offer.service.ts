@@ -1,0 +1,338 @@
+import mongoose from "mongoose";
+import { z } from "zod";
+import {
+  API_ERROR_CODES,
+  OFFER_ELIGIBILITY_AUDIENCES,
+  OFFER_STATUSES,
+  OFFER_TYPES,
+  OFFER_VALUE_TYPES,
+  type AdminOfferContract,
+  type OfferUsageReportContract,
+} from "@worli-dairy/shared";
+import { AppError } from "../../middleware/error-handler";
+import { User } from "../users/user.model";
+import { Subscription } from "../subscriptions/subscription.model";
+import { Order } from "../orders/order.model";
+import { Offer } from "./offer.model";
+import { OfferCustomerUsage } from "./offer-customer-usage.model";
+import { OfferRedemption } from "./offer-redemption.model";
+
+const dateTime = z.string().datetime({ offset: true }).transform((value) => new Date(value));
+const offerFields = {
+  name: z.string().trim().min(1),
+  description: z.string().trim().optional(),
+  type: z.enum(OFFER_TYPES),
+  status: z.enum(OFFER_STATUSES),
+  valueType: z.enum(OFFER_VALUE_TYPES),
+  value: z.number().int().positive().safe(),
+  eligibilityAudience: z.enum(OFFER_ELIGIBILITY_AUDIENCES),
+  startsAt: dateTime,
+  endsAt: dateTime,
+  perCustomerUsageLimit: z.number().int().positive().safe(),
+};
+
+export const offerInput = z.object({
+  ...offerFields,
+  status: z.enum(OFFER_STATUSES).default("draft"),
+  eligibilityAudience: z.enum(OFFER_ELIGIBILITY_AUDIENCES).default("all_customers"),
+}).strict().superRefine((value, context) => {
+  if (value.valueType === "percentage" && value.value > 100) {
+    context.addIssue({ code: "custom", path: ["value"], message: "Percentage offer value cannot exceed 100" });
+  }
+  if (value.endsAt.getTime() <= value.startsAt.getTime()) {
+    context.addIssue({ code: "custom", path: ["endsAt"], message: "Offer end must be after its start" });
+  }
+});
+
+export const offerPatch = z.object({
+  ...Object.fromEntries(Object.entries(offerFields).map(([key, schema]) => [key, schema.optional()])),
+}).strict().refine((value) => Object.keys(value).length > 0, "At least one offer field is required");
+
+export const offerListQuery = z.object({
+  status: z.enum(OFFER_STATUSES).optional(),
+  type: z.enum(OFFER_TYPES).optional(),
+});
+
+const objectId = z.string().regex(/^[a-f\d]{24}$/i);
+export const offerIdSchema = objectId;
+export const offerUserParamsSchema = z.object({ offerId: objectId, userId: objectId });
+
+export type CreateOfferInput = z.infer<typeof offerInput>;
+export type PatchOfferInput = z.infer<typeof offerPatch>;
+export type OfferRedemptionInput = {
+  offerId: string;
+  userId: string;
+  transactionType: "order" | "recharge";
+  transactionId: mongoose.Types.ObjectId;
+  appliedAmountPaise: number;
+};
+
+function notFound(): AppError {
+  return new AppError(404, API_ERROR_CODES.OFFER_NOT_FOUND, "Offer not found");
+}
+
+function conflict(code: typeof API_ERROR_CODES[keyof typeof API_ERROR_CODES], message: string): AppError {
+  return new AppError(409, code, message);
+}
+
+function isDuplicateKeyError(error: unknown): error is { code: number; keyPattern?: Record<string, number> } {
+  return typeof error === "object" && error !== null && "code" in error && error.code === 11000;
+}
+
+function offerDto(offer: Record<string, any>, now = new Date()): AdminOfferContract {
+  return {
+    id: String(offer._id),
+    name: offer.name,
+    ...(offer.description !== undefined ? { description: offer.description } : {}),
+    type: offer.type,
+    status: offer.status,
+    valueType: offer.valueType,
+    value: offer.value,
+    eligibilityAudience: offer.eligibilityAudience,
+    startsAt: new Date(offer.startsAt).toISOString(),
+    endsAt: new Date(offer.endsAt).toISOString(),
+    perCustomerUsageLimit: offer.perCustomerUsageLimit,
+    currentlyAvailable: (offer.status === "scheduled" || offer.status === "active")
+      && new Date(offer.startsAt).getTime() <= now.getTime()
+      && now.getTime() < new Date(offer.endsAt).getTime(),
+    createdAt: new Date(offer.createdAt).toISOString(),
+    updatedAt: new Date(offer.updatedAt).toISOString(),
+  };
+}
+
+async function requireOffer(id: string, session?: mongoose.ClientSession) {
+  if (!mongoose.isValidObjectId(id)) throw notFound();
+  let query = Offer.findById(id);
+  if (session) query = query.session(session);
+  const offer = await query.lean();
+  if (!offer) throw notFound();
+  return offer;
+}
+
+export async function createOffer(input: CreateOfferInput, adminId: string): Promise<AdminOfferContract> {
+  const offer = await Offer.create({
+    ...input,
+    createdBy: new mongoose.Types.ObjectId(adminId),
+    updatedBy: new mongoose.Types.ObjectId(adminId),
+  });
+  return offerDto(offer.toObject());
+}
+
+export async function listOffers(filters: z.infer<typeof offerListQuery>, now = new Date()): Promise<AdminOfferContract[]> {
+  const offers = await Offer.find({
+    ...(filters.status ? { status: filters.status } : {}),
+    ...(filters.type ? { type: filters.type } : {}),
+  }).sort({ updatedAt: -1, _id: -1 }).lean();
+  return offers.map((offer) => offerDto(offer, now));
+}
+
+export async function getOffer(id: string, now = new Date()): Promise<AdminOfferContract> {
+  return offerDto(await requireOffer(id), now);
+}
+
+export async function updateOffer(id: string, input: PatchOfferInput, adminId: string, now = new Date()): Promise<AdminOfferContract> {
+  if (!mongoose.isValidObjectId(id)) throw notFound();
+  const session = await mongoose.startSession();
+  let updated: Record<string, any> | null = null;
+  try {
+    await session.withTransaction(async () => {
+      const offer = await Offer.findById(id).session(session);
+      if (!offer) throw notFound();
+
+      const nextLimit = input.perCustomerUsageLimit ?? offer.perCustomerUsageLimit;
+      if (nextLimit < offer.perCustomerUsageLimit) {
+        const overLimit = await OfferCustomerUsage.exists({ offerId: offer._id, usageCount: { $gt: nextLimit } }).session(session);
+        if (overLimit) {
+          throw conflict(API_ERROR_CODES.OFFER_USAGE_LIMIT_REACHED, "Usage limit cannot be lower than an existing customer's usage");
+        }
+      }
+
+      offer.set(input);
+      offer.updatedBy = new mongoose.Types.ObjectId(adminId);
+      if (offer.endsAt.getTime() <= offer.startsAt.getTime()) {
+        throw new AppError(400, API_ERROR_CODES.VALIDATION_ERROR, "Offer end must be after its start");
+      }
+      if (offer.valueType === "percentage" && offer.value > 100) {
+        throw new AppError(400, API_ERROR_CODES.VALIDATION_ERROR, "Percentage offer value cannot exceed 100");
+      }
+      await offer.validate();
+      await offer.save({ session });
+      updated = offer.toObject();
+    });
+  } finally {
+    await session.endSession();
+  }
+  if (!updated) throw new Error("Offer update transaction did not complete");
+  return offerDto(updated, now);
+}
+
+export async function getOfferUsageReport(offerId: string): Promise<OfferUsageReportContract> {
+  const offer = await requireOffer(offerId);
+  const [totalRows, customers] = await Promise.all([
+    OfferRedemption.aggregate([
+      { $match: { offerId: offer._id } },
+      { $group: {
+        _id: null,
+        redemptionCount: { $sum: 1 },
+        totalDiscountPaise: { $sum: { $cond: [{ $eq: ["$snapshot.type", "order_discount"] }, "$snapshot.appliedAmountPaise", 0] } },
+      } },
+      { $project: { _id: 0, redemptionCount: 1, totalDiscountPaise: 1 } },
+    ]),
+    OfferRedemption.aggregate([
+      { $match: { offerId: offer._id } },
+      { $group: {
+        _id: "$userId",
+        redemptionCount: { $sum: 1 },
+        totalDiscountPaise: { $sum: { $cond: [{ $eq: ["$snapshot.type", "order_discount"] }, "$snapshot.appliedAmountPaise", 0] } },
+      } },
+      { $sort: { _id: 1 } },
+      { $project: { _id: 0, userId: { $toString: "$_id" }, redemptionCount: 1, totalDiscountPaise: 1 } },
+    ]),
+  ]);
+  const totals = totalRows[0] as { redemptionCount: number; totalDiscountPaise: number } | undefined;
+  return {
+    offerId,
+    redemptionCount: totals?.redemptionCount ?? 0,
+    totalDiscountPaise: totals?.totalDiscountPaise ?? 0,
+    customers,
+  };
+}
+
+export async function getCustomerOfferUsage(offerId: string, userId: string) {
+  await requireOffer(offerId);
+  const [report] = await OfferRedemption.aggregate([
+    { $match: { offerId: new mongoose.Types.ObjectId(offerId), userId: new mongoose.Types.ObjectId(userId) } },
+    { $group: {
+      _id: null,
+      redemptionCount: { $sum: 1 },
+      totalDiscountPaise: { $sum: { $cond: [{ $eq: ["$snapshot.type", "order_discount"] }, "$snapshot.appliedAmountPaise", 0] } },
+    } },
+  ]);
+  return { offerId, userId, redemptionCount: report?.redemptionCount ?? 0, totalDiscountPaise: report?.totalDiscountPaise ?? 0 };
+}
+
+async function assertEligible(
+  offer: Record<string, any>,
+  input: OfferRedemptionInput,
+  now: Date,
+  session: mongoose.ClientSession,
+): Promise<void> {
+  const correctTransactionType = offer.type === "order_discount"
+    ? input.transactionType === "order"
+    : input.transactionType === "recharge";
+  if (!correctTransactionType || !["scheduled", "active"].includes(offer.status)
+    || now.getTime() < offer.startsAt.getTime() || now.getTime() >= offer.endsAt.getTime()) {
+    throw conflict(API_ERROR_CODES.OFFER_NOT_ELIGIBLE, "Offer is not eligible for this transaction");
+  }
+
+  const user = await User.findOne({ _id: input.userId, role: "consumer", isActive: true }).session(session).lean();
+  if (!user) throw conflict(API_ERROR_CODES.OFFER_NOT_ELIGIBLE, "Offer is not eligible for this customer");
+
+  if (offer.eligibilityAudience === "new_subscriber") {
+    // New subscriber means at least one subscription record and no previously generated order.
+    const hasSubscription = await Subscription.exists({ userId: input.userId }).session(session);
+    const priorOrderFilter: Record<string, unknown> = { userId: input.userId };
+    if (input.transactionType === "order") priorOrderFilter._id = { $ne: input.transactionId };
+    const hasPriorOrder = await Order.exists(priorOrderFilter).session(session);
+    const hasPriorNewSubscriberRedemption = await OfferRedemption.exists({
+      userId: input.userId,
+      eligibilityKey: "new_subscriber",
+    }).session(session);
+    if (!hasSubscription || hasPriorOrder || hasPriorNewSubscriberRedemption) {
+      throw conflict(API_ERROR_CODES.OFFER_NOT_ELIGIBLE, "Customer does not meet the new-subscriber eligibility conditions");
+    }
+  }
+}
+
+/**
+ * Records an offer against a server-owned order/recharge inside the caller's transaction.
+ * This function requires a session and deliberately does not start or commit a transaction.
+ */
+export async function recordOfferRedemption(
+  input: OfferRedemptionInput,
+  session: mongoose.ClientSession,
+  now = new Date(),
+) {
+  const prior = await OfferRedemption.findOne({
+    transactionType: input.transactionType,
+    transactionId: input.transactionId,
+  }).session(session).lean();
+  if (prior) {
+    if (!mongoose.isValidObjectId(input.offerId) || !mongoose.isValidObjectId(input.userId)
+      || String(prior.offerId) !== String(new mongoose.Types.ObjectId(input.offerId))
+      || String(prior.userId) !== String(new mongoose.Types.ObjectId(input.userId))) {
+      throw conflict(API_ERROR_CODES.OFFER_REDEMPTION_CONFLICT, "Transaction already has a different offer redemption");
+    }
+    return { redemption: prior, replayed: true };
+  }
+
+  if (!mongoose.isValidObjectId(input.offerId) || !mongoose.isValidObjectId(input.userId)) throw notFound();
+  if (!Number.isSafeInteger(input.appliedAmountPaise) || input.appliedAmountPaise <= 0) {
+    throw new AppError(400, API_ERROR_CODES.VALIDATION_ERROR, "Applied offer amount must be a positive safe integer");
+  }
+  const normalizedInput = {
+    ...input,
+    offerId: String(new mongoose.Types.ObjectId(input.offerId)),
+    userId: String(new mongoose.Types.ObjectId(input.userId)),
+  };
+  const offer = await Offer.findOneAndUpdate(
+    {
+      _id: normalizedInput.offerId,
+      status: { $in: ["scheduled", "active"] },
+      startsAt: { $lte: now },
+      endsAt: { $gt: now },
+    },
+    { $inc: { redemptionSequence: 1 } },
+    { returnDocument: "after", session },
+  ).lean();
+  if (!offer) {
+    if (!(await Offer.exists({ _id: normalizedInput.offerId }).session(session))) throw notFound();
+    throw conflict(API_ERROR_CODES.OFFER_NOT_ELIGIBLE, "Offer is not eligible at the current server time");
+  }
+
+  await assertEligible(offer, normalizedInput, now, session);
+  const usage = await OfferCustomerUsage.findOneAndUpdate(
+    { offerId: offer._id, userId: normalizedInput.userId },
+    { $setOnInsert: { offerId: offer._id, userId: normalizedInput.userId } },
+    { upsert: true, setDefaultsOnInsert: true, returnDocument: "after", session },
+  ).lean();
+  if (!usage) throw new Error("Offer usage counter could not be initialized");
+  const consumed = await OfferCustomerUsage.findOneAndUpdate(
+    { _id: usage._id, usageCount: { $lt: offer.perCustomerUsageLimit } },
+    { $inc: { usageCount: 1 } },
+    { returnDocument: "after", session },
+  ).lean();
+  if (!consumed) {
+    throw conflict(API_ERROR_CODES.OFFER_USAGE_LIMIT_REACHED, "Customer has reached this offer's usage limit");
+  }
+
+  try {
+    const [redemption] = await OfferRedemption.create([{
+      offerId: offer._id,
+      userId: normalizedInput.userId,
+      transactionType: normalizedInput.transactionType,
+      transactionId: normalizedInput.transactionId,
+      ...(offer.eligibilityAudience === "new_subscriber" ? { eligibilityKey: "new_subscriber" } : {}),
+      snapshot: {
+        name: offer.name,
+        type: offer.type,
+        valueType: offer.valueType,
+        value: offer.value,
+        eligibilityAudience: offer.eligibilityAudience,
+        startsAt: offer.startsAt,
+        endsAt: offer.endsAt,
+        perCustomerUsageLimit: offer.perCustomerUsageLimit,
+        appliedAmountPaise: input.appliedAmountPaise,
+      },
+    }], { session });
+    return { redemption: redemption.toObject(), replayed: false };
+  } catch (error) {
+    if (isDuplicateKeyError(error) && error.keyPattern?.eligibilityKey) {
+      throw conflict(API_ERROR_CODES.OFFER_NEW_SUBSCRIBER_ALREADY_USED, "Customer has already redeemed a new-subscriber offer");
+    }
+    if (isDuplicateKeyError(error)) {
+      throw conflict(API_ERROR_CODES.OFFER_REDEMPTION_CONFLICT, "Transaction already has an offer redemption");
+    }
+    throw error;
+  }
+}

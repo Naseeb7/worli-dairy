@@ -5,6 +5,7 @@ import { ensureSettingsBaseline } from "../domains/settings/business-calendar.se
 import { normalizePhone } from "../domains/auth/auth.service";
 import { User } from "../domains/users/user.model";
 import { RiderRoute } from "../domains/routes/rider-route.model";
+import { RewardConfiguration } from "../domains/rewards/reward-configuration.model";
 
 type DemoUser = { name: string; phone: string; role: "consumer" | "rider" | "admin"; address?: string; deliveryInstructions?: string };
 type DemoConsumer = DemoUser & { role: "consumer"; address: string; deliveryInstructions: string };
@@ -74,6 +75,21 @@ export async function seedCoreData(): Promise<void> {
   await Settings.updateOne(
     { _id: "app" },
     { $setOnInsert: DEFAULT_APP_SETTINGS },
+    { upsert: true },
+  );
+  await RewardConfiguration.updateOne(
+    { _id: "default" },
+    {
+      $setOnInsert: {
+        _id: "default",
+        revision: 1,
+        milestones: [7, 30, 90].map((deliveryCount) => ({
+          deliveryCount,
+          rewardType: "wallet_credit",
+          enabled: false,
+        })),
+      },
+    },
     { upsert: true },
   );
   await ensureSettingsBaseline();
