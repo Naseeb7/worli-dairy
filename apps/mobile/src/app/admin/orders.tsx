@@ -126,7 +126,9 @@ export default function AdminOrders() {
           {orders.length === 0 ? <StatePanel title="No orders for this date" message="The backend returned an empty order list for the selected delivery date." /> : null}
           {orders.map((order) => {
             const expanded = expandedOrderId === order.id;
-            const canRequestCancellation = order.status === 'scheduled';
+            const canRequestCancellation =
+              order.status === 'scheduled' &&
+              (order.deliveryStatus === 'open' || order.deliveryStatus === undefined);
             return (
               <View key={order.id} style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
                 <View style={styles.row}>
