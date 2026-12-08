@@ -12,7 +12,11 @@ describe("Admin order cancellation", () => {
     await expect(cancelScheduledOrder("507f1f77bcf86cd799439011", "507f1f77bcf86cd799439012", " Customer request "))
       .resolves.toBe(saved);
     const [filter, update, options] = (Order.findOneAndUpdate as jest.Mock).mock.calls[0];
-    expect(filter).toEqual({ _id: "507f1f77bcf86cd799439011", status: "scheduled" });
+    expect(filter).toEqual({
+      _id: "507f1f77bcf86cd799439011",
+      status: "scheduled",
+      $or: [{ deliveryStatus: "open" }, { deliveryStatus: { $exists: false } }],
+    });
     expect(update.$set).toMatchObject({ status: "cancelled", cancelledBy: "507f1f77bcf86cd799439012", cancellationReason: "Customer request" });
     expect(update.$set.cancelledAt).toBeInstanceOf(Date);
     expect(options).toMatchObject({ returnDocument: "after", runValidators: true });

@@ -26,7 +26,29 @@ describe("Order persistence models", () => {
 
     await expect(order.validate()).resolves.toBeUndefined();
     expect(order.status).toBe("scheduled");
+    expect(order.deliveryStatus).toBe("open");
     expect(order.items[0]).toMatchObject({ productName: "Whole Milk", unitPricePaise: 6800, lineTotalPaise: 13600 });
+  });
+
+  it("persists review pointers and delivery timestamps on orders", async () => {
+    const pendingActionId = objectId();
+    const deliveredAt = new Date("2026-12-09T01:20:00.000Z");
+    const order = new Order({
+      userId: objectId(),
+      deliveryDate: "2026-12-09",
+      generationRunId: objectId(),
+      items: [{
+        subscriptionId: objectId(), productId: objectId(), productName: "Milk", productQuantity: 1,
+        productUnit: "L", subscriptionQuantity: 1, unitPricePaise: 100, lineTotalPaise: 100,
+      }],
+      totalAmountPaise: 100,
+      deliveryStatus: "pending_review",
+      pendingDeliveryActionId: pendingActionId,
+      deliveredAt,
+    });
+    await expect(order.validate()).resolves.toBeUndefined();
+    expect(order.pendingDeliveryActionId).toEqual(pendingActionId);
+    expect(order.deliveredAt).toEqual(deliveredAt);
   });
 
   it("preserves a trimmed Admin cancellation reason on the order", async () => {

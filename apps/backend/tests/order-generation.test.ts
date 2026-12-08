@@ -138,6 +138,8 @@ integrationDescribe("order generation integration", () => {
     const activeProduct = await Product.create({ name: "Generation Active Milk", pricePaise: 5000, quantity: 1, unit: "L", isActive: true });
     const inactiveProduct = await Product.create({ name: "Generation Inactive Milk", pricePaise: 800, quantity: 1, unit: "L", isActive: false });
     const eligibleUser = await createConsumer("Eligible Consumer");
+    const assignedRider = await User.create({ name: "Assigned Delivery Rider", phone: `9${randomUUID().replace(/\D/g, "").slice(0, 9)}`, role: "rider" });
+    await User.updateOne({ _id: eligibleUser._id }, { $set: { assignedRiderId: assignedRider._id } });
     const excludedUser = await createConsumer("Late Recharge Consumer");
     const activeSub = await createSubscription(eligibleUser._id, activeProduct._id);
     const unavailableSub = await createSubscription(eligibleUser._id, inactiveProduct._id);
@@ -172,6 +174,8 @@ integrationDescribe("order generation integration", () => {
     expect((await Order.countDocuments({ deliveryDate }))).toBe(1);
     expect(order).toMatchObject({
       status: "scheduled",
+      deliveryStatus: "open",
+      assignedRiderId: assignedRider._id,
       totalAmountPaise: 10000,
       items: [{ subscriptionId: activeSub._id, productId: activeProduct._id, unitPricePaise: 5000, lineTotalPaise: 10000 }],
     });
