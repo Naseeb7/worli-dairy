@@ -1,4 +1,4 @@
-import type { WalletTransactionType } from '@/types/api';
+import type { RechargeContract, WalletTransactionContract } from '@worli-dairy/shared';
 
 export type Product = {
   _id: string;
@@ -38,16 +38,6 @@ export type Subscription = {
 };
 export type Wallet = { balancePaise: number };
 
-export type WalletTransaction = {
-  _id: string;
-  userId: string;
-  walletId: string;
-  type: WalletTransactionType;
-  amountPaise: number;
-  balanceDeltaPaise: number;
-  balanceAfterPaise: number;
-  reason: string;
-  idempotencyKey: string;
-  createdAt: string;
-  updatedAt: string;
-};
+export type WalletTransaction = WalletTransactionContract;
+export type Recharge = RechargeContract;
+export type RechargeCreation = RechargeContract & { razorpayKeyId?: string };
