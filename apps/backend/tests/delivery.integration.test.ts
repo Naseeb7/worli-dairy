@@ -38,7 +38,7 @@ integrationDescribe("delivery lifecycle integration", () => {
       BusinessCutoffEvent.deleteMany({}), SettingsRevision.deleteMany({}), Settings.deleteMany({}),
     ]);
     const [consumerDoc, riderDoc, adminDoc] = await User.create([
-      { name: "Delivery Consumer", phone: `9${Date.now()}001`, role: "consumer" },
+      { name: "Delivery Consumer", phone: `9${Date.now()}001`, address: "12 Dairy Lane, Mumbai", deliveryInstructions: "Leave at the blue gate", role: "consumer" },
       { name: "Delivery Rider", phone: `9${Date.now()}002`, role: "rider" },
       { name: "Delivery Admin", phone: `9${Date.now()}003`, role: "admin" },
     ]);
@@ -160,7 +160,7 @@ integrationDescribe("delivery lifecycle integration", () => {
     expect(stops[0]).toMatchObject({
       orderId: String(assigned._id),
       userId: String(consumer),
-      customer: { id: String(consumer), name: "Delivery Consumer" },
+      customer: { id: String(consumer), name: "Delivery Consumer", address: "12 Dairy Lane, Mumbai", deliveryInstructions: "Leave at the blue gate" },
       deliveryDate: "2026-12-09",
     });
   });
@@ -183,11 +183,17 @@ integrationDescribe("delivery lifecycle integration", () => {
     expect(await WalletTransaction.countDocuments({ userId: consumer })).toBe(0);
 
     const approved = await reviewPendingDeliveryAction(String(order._id), String(admin), { decision: "approved", reason: "GPS evidence verified" });
-    const duplicateDecision = await reviewPendingDeliveryAction(String(order._id), String(admin), { decision: "approved", reason: "GPS evidence verified" });
+    const secondAdmin = await User.create({ name: "Second Admin", phone: `9${Date.now()}007`, role: "admin" });
+    const duplicateDecision = await reviewPendingDeliveryAction(String(order._id), String(secondAdmin._id), { decision: "approved", reason: "GPS evidence verified" });
     expect(approved).toMatchObject({ replayed: false, action: { status: "approved", reviewDecision: "approved" } });
     expect(duplicateDecision).toMatchObject({ replayed: true });
+    await expect(reviewPendingDeliveryAction(String(order._id), String(secondAdmin._id), { decision: "rejected", reason: "Conflicting decision" }))
+      .rejects.toMatchObject({ statusCode: 409, code: "DELIVERY_REVIEW_CONFLICT" });
     expect(approved.action).toMatchObject({ reviewedBy: String(admin), reviewReason: "GPS evidence verified" });
-    expect((await Order.findById(order._id).lean())?.deliveryStatus).toBe("delivered");
+    const reviewedOrder = await Order.findById(order._id).lean();
+    expect(reviewedOrder?.deliveryStatus).toBe("delivered");
+    expect(reviewedOrder?.deliveredAt).toEqual(approved.action.reviewedAt && new Date(approved.action.reviewedAt));
+    expect(approved.action.deviceTimestamp).toBe(deliveredInput("late-delivery").deviceTimestamp);
     expect((await Wallet.findOne({ userId: consumer }).lean())?.balancePaise).toBe(-2000);
     expect(await WalletTransaction.countDocuments({ userId: consumer, type: "delivery_debit" })).toBe(1);
   });

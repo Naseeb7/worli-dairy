@@ -51,7 +51,7 @@ export interface DeliveryActionContract {
 export interface DeliveryStopContract {
   orderId: string;
   userId: string;
-  customer: { id: string; name: string; phone: string };
+  customer: { id: string; name: string; phone: string; address?: string; deliveryInstructions?: string };
   deliveryDate: string;
   deliveryStatus: DeliveryStatus;
   deliveredAt?: string;

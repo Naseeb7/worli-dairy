@@ -75,7 +75,13 @@ function stopDto(order: any, customer: any): DeliveryStopContract {
   return {
     orderId: String(order._id),
     userId: String(order.userId),
-    customer: { id: String(customer._id), name: customer.name, phone: customer.phone },
+    customer: {
+      id: String(customer._id),
+      name: customer.name,
+      phone: customer.phone,
+      ...(customer.address ? { address: customer.address } : {}),
+      ...(customer.deliveryInstructions ? { deliveryInstructions: customer.deliveryInstructions } : {}),
+    },
     deliveryDate: order.deliveryDate,
     deliveryStatus: order.deliveryStatus,
     ...(order.deliveredAt ? { deliveredAt: order.deliveredAt.toISOString() } : {}),
@@ -108,7 +114,7 @@ export async function listTodayDeliveryStops(riderId: string, now = new Date()):
     status: "scheduled",
     deliveryStatus: { $in: ["open", "delivered", "not_delivered", "pending_review"] },
   }).sort({ userId: 1 }).lean();
-  const customers = await User.find({ _id: { $in: orders.map((order) => order.userId) } }).select("name phone").lean();
+  const customers = await User.find({ _id: { $in: orders.map((order) => order.userId) } }).select("name phone address deliveryInstructions").lean();
   const byId = new Map(customers.map((customer) => [String(customer._id), customer]));
   return orders.flatMap((order) => {
     const customer = byId.get(String(order.userId));
@@ -290,7 +296,7 @@ export async function listPendingDeliveryReviews() {
   const actions = await DeliveryAction.find({ status: "pending_review" }).sort({ serverReceivedAt: 1 }).lean();
   const orders = await Order.find({ _id: { $in: actions.map((action) => action.orderId) } }).lean();
   const byOrderId = new Map(orders.map((order) => [String(order._id), order]));
-  const customers = await User.find({ _id: { $in: orders.map((order) => order.userId) } }).select("name phone").lean();
+  const customers = await User.find({ _id: { $in: orders.map((order) => order.userId) } }).select("name phone address deliveryInstructions").lean();
   const byUserId = new Map(customers.map((customer) => [String(customer._id), customer]));
   return actions.map((action) => ({
     action: deliveryActionDto(action),
@@ -324,7 +330,7 @@ export async function reviewPendingDeliveryAction(orderId: string, adminId: stri
     const result = await session.withTransaction(async () => {
       const order = await Order.findOne({ _id: orderId, deliveryStatus: "pending_review" }).session(session).lean();
       if (!order?.pendingDeliveryActionId) {
-        const prior = await DeliveryAction.findOne({ orderId, reviewedBy: adminId }).session(session).lean();
+        const prior = await DeliveryAction.findOne({ orderId, reviewDecision: { $exists: true } }).session(session).lean();
         if (prior?.reviewDecision === input.decision && prior.reviewReason === input.reason) {
           return { action: prior, replayed: true };
         }
@@ -349,7 +355,7 @@ export async function reviewPendingDeliveryAction(orderId: string, adminId: stri
         { $set: {
           deliveryStatus: acceptedDelivery ? "delivered" : "not_delivered",
           notDeliveredReason: finalReason,
-          ...(acceptedDelivery ? { deliveredAt: action.deviceTimestamp ?? now } : {}),
+          ...(acceptedDelivery ? { deliveredAt: now } : {}),
         }, $unset: { pendingDeliveryActionId: 1 } },
         { session },
       );
