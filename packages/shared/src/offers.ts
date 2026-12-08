@@ -31,11 +31,13 @@ export interface OfferCustomerUsageReportContract {
   userId: string;
   redemptionCount: number;
   totalDiscountPaise: number;
+  totalRechargeBonusPaise: number;
 }
 
 export interface OfferUsageReportContract {
   offerId: string;
   redemptionCount: number;
   totalDiscountPaise: number;
+  totalRechargeBonusPaise: number;
   customers: OfferCustomerUsageReportContract[];
 }

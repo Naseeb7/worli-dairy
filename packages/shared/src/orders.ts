@@ -125,13 +125,16 @@ export interface WalletContract {
   balancePaise: number;
 }
 
-export const WALLET_TRANSACTION_TYPES = ["admin_credit", "admin_debit", "delivery_debit"] as const;
+export const WALLET_TRANSACTION_TYPES = [
+  "admin_credit", "admin_debit", "delivery_debit", "recharge_principal_credit", "recharge_bonus_credit",
+] as const;
 export type WalletTransactionType = (typeof WALLET_TRANSACTION_TYPES)[number];
 
 export interface WalletTransactionContract {
   _id: string;
   userId: string;
   walletId: string;
+  rechargeId?: string;
   type: WalletTransactionType;
   amountPaise: number;
   balanceDeltaPaise: number;
