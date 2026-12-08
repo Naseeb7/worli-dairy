@@ -14,6 +14,7 @@ import { resolveSubscriptionForDate, type SubscriptionScheduleSource } from "../
 import { User } from "../users/user.model";
 import { RiderRoute } from "../routes/rider-route.model";
 import { WalletTransaction } from "../wallet/wallet.model";
+import { recordOfferRedemption, selectBestOrderOffer } from "../offers/offer.service";
 import { Order } from "./order.model";
 import { OrderGenerationItem, OrderGenerationRun } from "./order-generation.model";
 
@@ -442,65 +443,105 @@ async function createOrderAndCompleteItem(
     .map((result: SubscriptionResult) => result.productSnapshot);
   if (lineItems.length === 0) return completeWithoutOrder(runId, item._id, lease);
 
-  const totalAmountPaise = lineItems.reduce((total: number, line: NonNullable<SubscriptionResult["productSnapshot"]>) => total + line.lineTotalPaise, 0);
-  if (!Number.isSafeInteger(totalAmountPaise) || totalAmountPaise <= 0) {
+  const subtotalAmountPaise = lineItems.reduce((total: number, line: NonNullable<SubscriptionResult["productSnapshot"]>) => total + line.lineTotalPaise, 0);
+  if (!Number.isSafeInteger(subtotalAmountPaise) || subtotalAmountPaise <= 0) {
     throw new GenerationDataError("Order total is not a safe positive integer");
   }
 
+  const proposedOrderId = new mongoose.Types.ObjectId();
   try {
-    await lease.withFencedTransaction(async (session) => {
-      const currentItem = await OrderGenerationItem.findOne({
-        _id: item._id,
-        runId,
-        status: "pending",
-        snapshotReady: true,
-      }).session(session).lean();
-      if (!currentItem) return;
+    for (let eligibilityRetry = 0; eligibilityRetry < 3; eligibilityRetry += 1) {
+      try {
+        await lease.withFencedTransaction(async (session) => {
+          const currentItem = await OrderGenerationItem.findOne({
+            _id: item._id,
+            runId,
+            status: "pending",
+            snapshotReady: true,
+          }).session(session).lean();
+          if (!currentItem) return;
 
-      const existingOrder = await Order.findOne({ userId: item.userId, deliveryDate }).session(session).lean();
-      if (existingOrder) {
-        await OrderGenerationItem.updateOne(
-          { _id: item._id, status: "pending" },
-          { $set: { status: "completed", orderId: existingOrder._id, completedAt: new Date() } },
-          { session },
-        );
+          const existingOrder = await Order.findOne({ userId: item.userId, deliveryDate }).session(session).lean();
+          if (existingOrder) {
+            await OrderGenerationItem.updateOne(
+              { _id: item._id, status: "pending" },
+              { $set: { status: "completed", orderId: existingOrder._id, completedAt: new Date() } },
+              { session },
+            );
+            return;
+          }
+
+          const consumer = await User.findById(item.userId).select("assignedRiderId assignedRouteId routeStopOrder").session(session).lean();
+          let riderId = consumer?.assignedRiderId;
+          let route: Record<string, any> | null = null;
+          if (consumer?.assignedRouteId) {
+            route = await RiderRoute.findOne({ _id: consumer.assignedRouteId, riderId, isActive: true }).session(session).lean();
+            if (!route) riderId = undefined;
+          }
+          if (riderId) {
+            const rider = await User.findOne({ _id: riderId, role: "rider", isActive: true }).select("_id").session(session).lean();
+            if (!rider) riderId = undefined;
+          }
+
+          const redemptionTime = new Date();
+          const candidate = await selectBestOrderOffer(
+            new mongoose.Types.ObjectId(String(item.userId)),
+            proposedOrderId,
+            subtotalAmountPaise,
+            session,
+            redemptionTime,
+          );
+          let discountAmountPaise = 0;
+          let offerRedemptionId: mongoose.Types.ObjectId | undefined;
+          if (candidate) {
+            const redemption = await recordOfferRedemption({
+              ...candidate,
+              userId: String(item.userId),
+              transactionType: "order",
+              transactionId: proposedOrderId,
+            }, session, redemptionTime);
+            discountAmountPaise = redemption.redemption.snapshot.appliedAmountPaise;
+            offerRedemptionId = redemption.redemption._id;
+          }
+          const totalAmountPaise = subtotalAmountPaise - discountAmountPaise;
+          if (!Number.isSafeInteger(totalAmountPaise) || totalAmountPaise < 0) {
+            throw new GenerationDataError("Discounted order total is outside the supported safe integer range");
+          }
+
+          const [order] = await Order.create([{
+            _id: proposedOrderId,
+            userId: item.userId,
+            deliveryDate,
+            generationRunId: runId,
+            items: lineItems,
+            subtotalAmountPaise,
+            discountAmountPaise,
+            totalAmountPaise,
+            ...(offerRedemptionId ? { offerRedemptionId } : {}),
+            status: "scheduled",
+            deliveryStatus: "open",
+            ...(riderId ? { assignedRiderId: riderId } : {}),
+            ...(route && riderId ? {
+              assignedRouteId: route._id,
+              routeName: route.name,
+              ...(consumer?.routeStopOrder !== undefined ? { routeStopOrder: consumer.routeStopOrder } : {}),
+            } : {}),
+          }], { session });
+          const completion = await OrderGenerationItem.updateOne(
+            { _id: item._id, runId, status: "pending", snapshotReady: true },
+            { $set: { status: "completed", orderId: order._id, completedAt: new Date() } },
+            { session },
+          );
+          if (completion.modifiedCount !== 1) throw new Error("Generation result changed while creating the order");
+        });
         return;
+      } catch (error) {
+        const retryableOfferRace = error instanceof AppError
+          && (error.code === API_ERROR_CODES.OFFER_USAGE_LIMIT_REACHED
+            || error.code === API_ERROR_CODES.OFFER_NEW_SUBSCRIBER_ALREADY_USED);
+        if (!retryableOfferRace || eligibilityRetry === 2) throw error;
       }
-
-      const consumer = await User.findById(item.userId).select("assignedRiderId assignedRouteId routeStopOrder").session(session).lean();
-      let riderId = consumer?.assignedRiderId;
-      let route: Record<string, any> | null = null;
-      if (consumer?.assignedRouteId) {
-        route = await RiderRoute.findOne({ _id: consumer.assignedRouteId, riderId, isActive: true }).session(session).lean();
-        if (!route) riderId = undefined;
-      }
-      if (riderId) {
-        const rider = await User.findOne({ _id: riderId, role: "rider", isActive: true }).select("_id").session(session).lean();
-        if (!rider) riderId = undefined;
-      }
-
-      const [order] = await Order.create([{
-        userId: item.userId,
-        deliveryDate,
-        generationRunId: runId,
-        items: lineItems,
-        totalAmountPaise,
-        status: "scheduled",
-        deliveryStatus: "open",
-        ...(riderId ? { assignedRiderId: riderId } : {}),
-        ...(route && riderId ? {
-          assignedRouteId: route._id,
-          routeName: route.name,
-          ...(consumer?.routeStopOrder !== undefined ? { routeStopOrder: consumer.routeStopOrder } : {}),
-        } : {}),
-      }], { session });
-      const completion = await OrderGenerationItem.updateOne(
-        { _id: item._id, runId, status: "pending", snapshotReady: true },
-        { $set: { status: "completed", orderId: order._id, completedAt: new Date() } },
-        { session },
-      );
-      if (completion.modifiedCount !== 1) throw new Error("Generation result changed while creating the order");
-    });
+    }
   } catch (error) {
     if (isDuplicateKeyError(error)) {
       const completedItem = await OrderGenerationItem.findOne({ _id: item._id, status: "completed" }).lean();

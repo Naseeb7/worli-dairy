@@ -55,7 +55,10 @@ export interface DeliveryStopContract {
   deliveryDate: string;
   deliveryStatus: DeliveryStatus;
   deliveredAt?: string;
+  subtotalAmountPaise?: number;
+  discountAmountPaise?: number;
   totalAmountPaise: number;
+  offerRedemptionId?: string;
   items: OrderLineContract[];
   notDeliveredReason?: DeliveryNotDeliveredReason;
   assignedRiderId?: string;
@@ -80,7 +83,10 @@ export interface OrderContract {
   userId: string;
   deliveryDate: string;
   items: OrderLineContract[];
+  subtotalAmountPaise?: number;
+  discountAmountPaise?: number;
   totalAmountPaise: number;
+  offerRedemptionId?: string;
   status: OrderStatus;
   deliveryStatus?: DeliveryStatus;
   deliveredAt?: string;

@@ -14,10 +14,26 @@ import { Subscription } from "../src/domains/subscriptions/subscription.model";
 import { User } from "../src/domains/users/user.model";
 import { RiderRoute } from "../src/domains/routes/rider-route.model";
 import { Wallet, WalletTransaction } from "../src/domains/wallet/wallet.model";
+import { Offer } from "../src/domains/offers/offer.model";
+import { OfferCustomerUsage } from "../src/domains/offers/offer-customer-usage.model";
+import { OfferRedemption } from "../src/domains/offers/offer-redemption.model";
 import { addBusinessDays, businessTimeAt, instantAtBusinessTime } from "../src/utils/business-time";
+import { calculateAppliedOfferAmountPaise } from "../src/domains/offers/offer.service";
 
 const runIntegration = process.env.RUN_ORDER_GENERATION_INTEGRATION_TESTS === "true";
 const integrationDescribe = runIntegration ? describe : describe.skip;
+
+describe("order offer discount calculation", () => {
+  it("caps fixed discounts at the order subtotal", () => {
+    expect(calculateAppliedOfferAmountPaise({ valueType: "fixed_paise", value: 1500 }, 1000)).toBe(1000);
+  });
+
+  it("rounds percentage discounts down to whole paise and supports 100 percent", () => {
+    expect(calculateAppliedOfferAmountPaise({ valueType: "percentage", value: 33 }, 101)).toBe(33);
+    expect(calculateAppliedOfferAmountPaise({ valueType: "percentage", value: 100 }, 101)).toBe(101);
+    expect(calculateAppliedOfferAmountPaise({ valueType: "percentage", value: 1 }, 1)).toBe(0);
+  });
+});
 
 describe("generation business time", () => {
   it("uses the scheduled cutoff instant and the next business date at, before, and after 20:00 IST", () => {
@@ -81,13 +97,14 @@ integrationDescribe("order generation integration", () => {
     await mongoose.connect(env.MONGODB_URI, { dbName: `worli_order_test_${randomUUID().slice(0, 8)}` });
     await Promise.all([
       User.init(), RiderRoute.init(), Product.init(), Settings.init(), SettingsRevision.init(), BusinessCutoffEvent.init(), Subscription.init(), Wallet.init(), WalletTransaction.init(),
-      Order.init(), OrderGenerationRun.init(), OrderGenerationItem.init(),
+      Order.init(), OrderGenerationRun.init(), OrderGenerationItem.init(), Offer.init(), OfferCustomerUsage.init(), OfferRedemption.init(),
     ]);
   });
 
   afterEach(async () => {
     await Promise.all([
       Order.deleteMany({}), OrderGenerationItem.deleteMany({}), OrderGenerationRun.deleteMany({}),
+      OfferRedemption.deleteMany({}), OfferCustomerUsage.deleteMany({}), Offer.deleteMany({}),
       WalletTransaction.deleteMany({}), Wallet.deleteMany({}), Subscription.deleteMany({}), Product.deleteMany({}), RiderRoute.deleteMany({}),
       BusinessCutoffEvent.deleteMany({}), SettingsRevision.deleteMany({}), Settings.deleteMany({}), User.deleteMany({}),
     ]);
@@ -103,7 +120,7 @@ integrationDescribe("order generation integration", () => {
   beforeEach(async () => {
     localDate = businessTimeAt(new Date(), "Asia/Kolkata").date;
     cutoffAt = instantAtBusinessTime(localDate, "20:00", "Asia/Kolkata");
-    triggerAt = new Date(cutoffAt.getTime() + 5 * 60_000);
+    triggerAt = new Date(Math.max(cutoffAt.getTime() + 5 * 60_000, Date.now()));
     deliveryDate = addBusinessDays(localDate, 1);
     await Settings.create({ _id: "app", subscriptionCutoff: "20:00", timezone: "Asia/Kolkata" });
   });
@@ -132,6 +149,25 @@ integrationDescribe("order generation integration", () => {
       idempotencyKey: values.id,
       createdAt: values.createdAt,
       updatedAt: values.createdAt,
+    });
+  }
+
+  async function createOrderOffer(values: Record<string, unknown> = {}) {
+    const actorId = new mongoose.Types.ObjectId();
+    const now = new Date();
+    return Offer.create({
+      name: "Order generation discount",
+      type: "order_discount",
+      status: "active",
+      valueType: "fixed_paise",
+      value: 500,
+      eligibilityAudience: "all_customers",
+      startsAt: new Date(now.getTime() - 60_000),
+      endsAt: new Date(now.getTime() + 60 * 60_000),
+      perCustomerUsageLimit: 1,
+      createdBy: actorId,
+      updatedBy: actorId,
+      ...values,
     });
   }
 
@@ -181,6 +217,8 @@ integrationDescribe("order generation integration", () => {
       assignedRouteId: assignedRoute._id,
       routeName: assignedRoute.name,
       routeStopOrder: 3,
+      subtotalAmountPaise: 10000,
+      discountAmountPaise: 0,
       totalAmountPaise: 10000,
       items: [{ subscriptionId: activeSub._id, productId: activeProduct._id, unitPricePaise: 5000, lineTotalPaise: 10000 }],
     });
@@ -198,12 +236,155 @@ integrationDescribe("order generation integration", () => {
       expect.objectContaining({ subscriptionId: negativeSub._id, outcome: "skipped", reason: "wallet_ineligible" }),
     ]));
     expect((await Wallet.findById(eligibleWallet._id).lean())?.balancePaise).toBe(1);
+    expect(await OfferRedemption.countDocuments({ transactionType: "order" })).toBe(0);
 
     await Product.updateOne({ _id: activeProduct._id }, { $set: { pricePaise: 9000 } });
     await generateOrders(triggerAt);
     const unchangedOrder = await Order.findOne({ userId: eligibleUser._id, deliveryDate }).lean();
     expect(unchangedOrder?.items[0].unitPricePaise).toBe(5000);
     expect((await Subscription.findById(unavailableSub._id).lean())?.status).toBe("active");
+  });
+
+  it("applies the greatest actual discount and breaks ties by ascending offer ID", async () => {
+    const product = await Product.create({ name: "Offer Selection Milk", pricePaise: 500, quantity: 1, unit: "L", isActive: true });
+    const user = await createConsumer("Offer Selection Consumer");
+    await createSubscription(user._id, product._id);
+    const wallet = await Wallet.create({ userId: user._id, balancePaise: 1 });
+    await createLedgerEntry(user._id, wallet._id, {
+      id: "offer-selection-cutoff-credit", delta: 1, balanceAfter: 1, createdAt: new Date(cutoffAt.getTime() - 1),
+    });
+    const firstId = new mongoose.Types.ObjectId("000000000000000000000001");
+    const secondId = new mongoose.Types.ObjectId("000000000000000000000002");
+    const lowerOffer = await createOrderOffer({ _id: firstId, valueType: "fixed_paise", value: 700 });
+    await createOrderOffer({ _id: secondId, valueType: "percentage", value: 70 });
+    await createOrderOffer({ valueType: "fixed_paise", value: 600 });
+
+    const [firstRun, duplicateRun] = await Promise.all([generateOrders(triggerAt), generateOrders(triggerAt)]);
+    expect(firstRun.acquired).not.toBe(duplicateRun.acquired);
+    const order = await Order.findOne({ userId: user._id, deliveryDate }).lean();
+    expect(order).toMatchObject({
+      subtotalAmountPaise: 1000,
+      discountAmountPaise: 700,
+      totalAmountPaise: 300,
+      items: [{ unitPricePaise: 500, lineTotalPaise: 1000 }],
+    });
+    expect(order?.offerRedemptionId).toBeDefined();
+    const redemption = await OfferRedemption.findOne({ transactionType: "order", transactionId: order?._id }).lean();
+    expect(redemption).toMatchObject({ offerId: lowerOffer._id, userId: user._id });
+    expect(redemption?.snapshot).toMatchObject({ transactionAmountPaise: 1000, appliedAmountPaise: 700 });
+    expect(await OfferRedemption.countDocuments({ transactionType: "order", transactionId: order?._id })).toBe(1);
+    expect(await OfferCustomerUsage.findOne({ offerId: lowerOffer._id, userId: user._id }).lean()).toMatchObject({ usageCount: 1 });
+
+    await Offer.updateOne({ _id: lowerOffer._id }, { $set: { status: "disabled", value: 100 } });
+    await generateOrders(triggerAt);
+    const unchanged = await Order.findOne({ userId: user._id, deliveryDate }).lean();
+    expect(unchanged?.totalAmountPaise).toBe(300);
+    expect(unchanged?.discountAmountPaise).toBe(700);
+    expect(await OfferRedemption.countDocuments({ transactionType: "order", transactionId: order?._id })).toBe(1);
+  });
+
+  it("allows a 100-percent offer to produce a zero-pay order", async () => {
+    const product = await Product.create({ name: "Free Order Milk", pricePaise: 500, quantity: 1, unit: "L", isActive: true });
+    const user = await createConsumer("Free Order Consumer");
+    await createSubscription(user._id, product._id);
+    const wallet = await Wallet.create({ userId: user._id, balancePaise: 1 });
+    await createLedgerEntry(user._id, wallet._id, {
+      id: "free-order-cutoff-credit", delta: 1, balanceAfter: 1, createdAt: new Date(cutoffAt.getTime() - 1),
+    });
+    await createOrderOffer({ valueType: "percentage", value: 100 });
+
+    await generateOrders(triggerAt);
+    const order = await Order.findOne({ userId: user._id, deliveryDate }).lean();
+    expect(order).toMatchObject({ subtotalAmountPaise: 1000, discountAmountPaise: 1000, totalAmountPaise: 0 });
+    expect(order?.offerRedemptionId).toBeDefined();
+    expect(await OfferRedemption.countDocuments({ transactionType: "order", transactionId: order?._id })).toBe(1);
+  });
+
+  it("creates a gross-price order when every matching offer has exhausted usage", async () => {
+    const product = await Product.create({ name: "Exhausted Offer Milk", pricePaise: 500, quantity: 1, unit: "L", isActive: true });
+    const user = await createConsumer("Exhausted Offer Consumer");
+    await createSubscription(user._id, product._id);
+    const wallet = await Wallet.create({ userId: user._id, balancePaise: 1 });
+    await createLedgerEntry(user._id, wallet._id, {
+      id: "exhausted-offer-cutoff-credit", delta: 1, balanceAfter: 1, createdAt: new Date(cutoffAt.getTime() - 1),
+    });
+    const offer = await createOrderOffer({ perCustomerUsageLimit: 1 });
+    await OfferCustomerUsage.create({ offerId: offer._id, userId: user._id, usageCount: 1 });
+
+    await generateOrders(triggerAt);
+    const order = await Order.findOne({ userId: user._id, deliveryDate }).lean();
+    expect(order).toMatchObject({ subtotalAmountPaise: 1000, discountAmountPaise: 0, totalAmountPaise: 1000 });
+    expect(order?.offerRedemptionId).toBeUndefined();
+    expect(await OfferRedemption.countDocuments({ transactionType: "order", transactionId: order?._id })).toBe(0);
+  });
+
+  it("rolls back order, redemption and usage when generation-item completion fails", async () => {
+    const product = await Product.create({ name: "Rollback Offer Milk", pricePaise: 500, quantity: 1, unit: "L", isActive: true });
+    const user = await createConsumer("Rollback Offer Consumer");
+    await createSubscription(user._id, product._id);
+    const wallet = await Wallet.create({ userId: user._id, balancePaise: 1 });
+    await createLedgerEntry(user._id, wallet._id, {
+      id: "rollback-offer-cutoff-credit", delta: 1, balanceAfter: 1, createdAt: new Date(cutoffAt.getTime() - 1),
+    });
+    const offer = await createOrderOffer();
+    const originalUpdateOne = OrderGenerationItem.updateOne.bind(OrderGenerationItem);
+    let forcedFailure = false;
+    const updateOne = jest.spyOn(OrderGenerationItem, "updateOne").mockImplementation((async (...args: any[]) => {
+      const result = await (originalUpdateOne as (...originalArgs: any[]) => Promise<unknown>)(...args);
+      const update = args[1] as { $set?: { orderId?: unknown } };
+      if (!forcedFailure && update.$set?.orderId) {
+        forcedFailure = true;
+        throw new Error("Forced generation-item completion failure");
+      }
+      return result;
+    }) as typeof OrderGenerationItem.updateOne);
+
+    try {
+      const result = await generateOrders(triggerAt);
+      expect(result.run).toMatchObject({ status: "failed_requires_admin_attention" });
+    } finally {
+      updateOne.mockRestore();
+    }
+
+    expect(forcedFailure).toBe(true);
+    expect(await Order.countDocuments({ userId: user._id, deliveryDate })).toBe(0);
+    expect(await OfferRedemption.countDocuments({ offerId: offer._id, userId: user._id })).toBe(0);
+    expect(await OfferCustomerUsage.findOne({ offerId: offer._id, userId: user._id }).lean()).toBeNull();
+  });
+
+  it("leaves an existing order unchanged and does not redeem an offer for it", async () => {
+    const product = await Product.create({ name: "Existing Order Milk", pricePaise: 500, quantity: 1, unit: "L", isActive: true });
+    const user = await createConsumer("Existing Order Consumer");
+    const subscription = await createSubscription(user._id, product._id);
+    const wallet = await Wallet.create({ userId: user._id, balancePaise: 1 });
+    await createLedgerEntry(user._id, wallet._id, {
+      id: "existing-order-cutoff-credit", delta: 1, balanceAfter: 1, createdAt: new Date(cutoffAt.getTime() - 1),
+    });
+    await createOrderOffer();
+    const legacyOrder = await Order.create({
+      userId: user._id,
+      deliveryDate,
+      generationRunId: new mongoose.Types.ObjectId(),
+      items: [{
+        subscriptionId: subscription._id,
+        productId: product._id,
+        productName: product.name,
+        productQuantity: product.quantity,
+        productUnit: product.unit,
+        subscriptionQuantity: 2,
+        unitPricePaise: product.pricePaise,
+        lineTotalPaise: 1000,
+      }],
+      totalAmountPaise: 1000,
+      status: "scheduled",
+      deliveryStatus: "open",
+    });
+
+    await generateOrders(triggerAt);
+    const unchanged = await Order.findById(legacyOrder._id).lean();
+    expect(unchanged?.totalAmountPaise).toBe(1000);
+    expect(unchanged?.offerRedemptionId).toBeUndefined();
+    expect(await OfferRedemption.countDocuments({ transactionType: "order", transactionId: legacyOrder._id })).toBe(0);
   });
 
   it("gates scheduler creation before cutoff and only backfills the latest missing date once", async () => {
