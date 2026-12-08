@@ -9,6 +9,7 @@ import { sendSuccess } from "../utils/api-response";
 import { adminOrderRoutes, schedulerOrderRoutes } from "../domains/orders/order.routes";
 import { adminDeliveryRoutes, internalDeliveryRoutes, riderDeliveryRoutes } from "../domains/deliveries/delivery.routes";
 import routeRoutes from "../domains/routes/route.routes";
+import offerRoutes from "../domains/offers/offer.routes";
 
 export const apiRouter = Router();
 apiRouter.get("/health", (_req, res) => sendSuccess(res, { status: "ok", service: "worli-dairy-api" }));
@@ -26,3 +27,4 @@ apiRouter.use("/internal", schedulerOrderRoutes);
 apiRouter.use("/internal", internalDeliveryRoutes);
 apiRouter.use("/deliveries", riderDeliveryRoutes);
 apiRouter.use("/admin", adminDeliveryRoutes);
+apiRouter.use("/admin/offers", offerRoutes);

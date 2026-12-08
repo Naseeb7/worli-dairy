@@ -1,18 +1,29 @@
 import mongoose from "mongoose";
 import { randomUUID } from "node:crypto";
 import { env } from "../src/config/env";
+import { User } from "../src/domains/users/user.model";
+import { Subscription } from "../src/domains/subscriptions/subscription.model";
+import { Order } from "../src/domains/orders/order.model";
+import { Offer } from "../src/domains/offers/offer.model";
 import { OfferCustomerUsage } from "../src/domains/offers/offer-customer-usage.model";
 import { OfferRedemption } from "../src/domains/offers/offer-redemption.model";
 import { CustomerStreak } from "../src/domains/rewards/customer-streak.model";
 import { RewardAward } from "../src/domains/rewards/reward-award.model";
+import { getCustomerOfferUsage, getOfferUsageReport, recordOfferRedemption, updateOffer } from "../src/domains/offers/offer.service";
 
 const runIntegration = process.env.RUN_OFFERS_REWARDS_INTEGRATION_TESTS === "true";
 const integrationDescribe = runIntegration ? describe : describe.skip;
 
 integrationDescribe("Offers and rewards index integration", () => {
+  let consumerSequence = 0;
+
   beforeAll(async () => {
     await mongoose.connect(env.MONGODB_URI, { dbName: `worli_offers_rewards_${randomUUID().slice(0, 8)}` });
     await Promise.all([
+      User.init(),
+      Subscription.init(),
+      Order.init(),
+      Offer.init(),
       OfferRedemption.init(),
       OfferCustomerUsage.init(),
       CustomerStreak.init(),
@@ -22,10 +33,14 @@ integrationDescribe("Offers and rewards index integration", () => {
 
   afterEach(async () => {
     await Promise.all([
+      Offer.deleteMany({}),
       OfferRedemption.deleteMany({}),
       OfferCustomerUsage.deleteMany({}),
       CustomerStreak.deleteMany({}),
       RewardAward.deleteMany({}),
+      Order.deleteMany({}),
+      Subscription.deleteMany({}),
+      User.deleteMany({}),
     ]);
   });
 
@@ -60,6 +75,57 @@ integrationDescribe("Offers and rewards index integration", () => {
         perCustomerUsageLimit: 2,
         appliedAmountPaise: 500,
       },
+    };
+  }
+
+  async function createConsumer() {
+    const user = await User.create({
+      name: "Offer Integration Consumer",
+      phone: String(9000000000 + ++consumerSequence),
+      role: "consumer",
+      isActive: true,
+    });
+    return user;
+  }
+
+  async function createOffer(input: Record<string, unknown> = {}) {
+    const actorId = new mongoose.Types.ObjectId();
+    const now = new Date();
+    return Offer.create({
+      name: "Offer Integration",
+      type: "order_discount",
+      status: "active",
+      valueType: "fixed_paise",
+      value: 500,
+      eligibilityAudience: "all_customers",
+      startsAt: new Date(now.getTime() - 60_000),
+      endsAt: new Date(now.getTime() + 60 * 60_000),
+      perCustomerUsageLimit: 2,
+      createdBy: actorId,
+      updatedBy: actorId,
+      ...input,
+    });
+  }
+
+  async function inTransaction<T>(operation: (session: mongoose.ClientSession) => Promise<T>): Promise<T> {
+    const session = await mongoose.startSession();
+    try {
+      let result: T | undefined;
+      await session.withTransaction(async () => { result = await operation(session); });
+      if (result === undefined) throw new Error("Integration transaction did not return a result");
+      return result;
+    } finally {
+      await session.endSession();
+    }
+  }
+
+  function redemptionInput(offerId: mongoose.Types.ObjectId, userId: mongoose.Types.ObjectId, transactionId = new mongoose.Types.ObjectId()) {
+    return {
+      offerId: String(offerId),
+      userId: String(userId),
+      transactionType: "order" as const,
+      transactionId,
+      appliedAmountPaise: 250,
     };
   }
 
@@ -112,5 +178,207 @@ integrationDescribe("Offers and rewards index integration", () => {
     await RewardAward.create(award);
     await expect(RewardAward.create({ ...award, sourceOrderId: new mongoose.Types.ObjectId() }))
       .rejects.toMatchObject({ code: 11000 });
+  });
+
+  it("records redemptions transactionally and replays the original snapshot before current eligibility checks", async () => {
+    const consumer = await createConsumer();
+    const offer = await createOffer();
+    const input = redemptionInput(offer._id, consumer._id);
+    const first = await inTransaction((session) => recordOfferRedemption(input, session));
+    await Offer.updateOne({ _id: offer._id }, { $set: { status: "disabled", endsAt: new Date(Date.now() - 1_000) } });
+
+    const replay = await inTransaction((session) => recordOfferRedemption({ ...input, appliedAmountPaise: 999 }, session));
+    expect(first.replayed).toBe(false);
+    expect(replay.replayed).toBe(true);
+    expect(replay.redemption.snapshot.appliedAmountPaise).toBe(250);
+    expect(await OfferCustomerUsage.findOne({ offerId: offer._id, userId: consumer._id }).lean()).toMatchObject({ usageCount: 1 });
+  });
+
+  it("rejects a transaction replay with different offer or customer details", async () => {
+    const consumer = await createConsumer();
+    const otherConsumer = await createConsumer();
+    const offer = await createOffer();
+    const otherOffer = await createOffer();
+    const input = redemptionInput(offer._id, consumer._id);
+    await inTransaction((session) => recordOfferRedemption(input, session));
+
+    await expect(inTransaction((session) => recordOfferRedemption({ ...input, offerId: String(otherOffer._id) }, session)))
+      .rejects.toMatchObject({ statusCode: 409, code: "OFFER_REDEMPTION_CONFLICT" });
+    await expect(inTransaction((session) => recordOfferRedemption({ ...input, userId: String(otherConsumer._id) }, session)))
+      .rejects.toMatchObject({ statusCode: 409, code: "OFFER_REDEMPTION_CONFLICT" });
+  });
+
+  it("does not exceed a per-customer usage limit under concurrent transactions", async () => {
+    const consumer = await createConsumer();
+    const offer = await createOffer({ perCustomerUsageLimit: 1 });
+    const attempt = (transactionId: mongoose.Types.ObjectId) => inTransaction((session) =>
+      recordOfferRedemption(redemptionInput(offer._id, consumer._id, transactionId), session));
+    const outcomes = await Promise.allSettled([attempt(new mongoose.Types.ObjectId()), attempt(new mongoose.Types.ObjectId())]);
+
+    expect(outcomes.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
+    expect(outcomes.filter(({ status }) => status === "rejected")).toHaveLength(1);
+    expect(await OfferCustomerUsage.findOne({ offerId: offer._id, userId: consumer._id }).lean()).toMatchObject({ usageCount: 1 });
+    expect(await OfferRedemption.countDocuments({ offerId: offer._id, userId: consumer._id })).toBe(1);
+  });
+
+  it("rejects a usage-limit reduction below a customer's recorded usage", async () => {
+    const consumer = await createConsumer();
+    const offer = await createOffer({ perCustomerUsageLimit: 2 });
+    await inTransaction((session) => recordOfferRedemption(redemptionInput(offer._id, consumer._id), session));
+    await inTransaction((session) => recordOfferRedemption(redemptionInput(offer._id, consumer._id), session));
+
+    await expect(updateOffer(String(offer._id), { perCustomerUsageLimit: 1 }, String(offer.createdBy)))
+      .rejects.toMatchObject({ statusCode: 409, code: "OFFER_USAGE_LIMIT_REACHED" });
+  });
+
+  it("requires a subscription and no previously generated order for new-subscriber eligibility", async () => {
+    const consumer = await createConsumer();
+    const offer = await createOffer({ eligibilityAudience: "new_subscriber" });
+    const firstInput = redemptionInput(offer._id, consumer._id);
+
+    await expect(inTransaction((session) => recordOfferRedemption(firstInput, session)))
+      .rejects.toMatchObject({ statusCode: 409, code: "OFFER_NOT_ELIGIBLE" });
+
+    await Subscription.create({
+      userId: consumer._id,
+      productId: new mongoose.Types.ObjectId(),
+      quantity: 1,
+      frequency: "daily",
+      startDate: "2026-01-01",
+      status: "active",
+    });
+    await expect(inTransaction((session) => recordOfferRedemption(firstInput, session))).resolves.toMatchObject({ replayed: false });
+  });
+
+  it("allows only one concurrent new-subscriber redemption across different offers", async () => {
+    const consumer = await createConsumer();
+    await Subscription.create({
+      userId: consumer._id,
+      productId: new mongoose.Types.ObjectId(),
+      quantity: 1,
+      frequency: "daily",
+      startDate: "2026-01-01",
+      status: "active",
+    });
+    const firstOffer = await createOffer({ eligibilityAudience: "new_subscriber" });
+    const secondOffer = await createOffer({ eligibilityAudience: "new_subscriber" });
+    const attempt = (offerId: mongoose.Types.ObjectId) => inTransaction((session) =>
+      recordOfferRedemption(redemptionInput(offerId, consumer._id), session));
+    const outcomes = await Promise.allSettled([attempt(firstOffer._id), attempt(secondOffer._id)]);
+
+    expect(outcomes.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
+    const rejected = outcomes.find(({ status }) => status === "rejected");
+    expect(rejected?.status).toBe("rejected");
+    if (rejected?.status === "rejected") {
+      expect(["OFFER_NEW_SUBSCRIBER_ALREADY_USED", "OFFER_NOT_ELIGIBLE"]).toContain(rejected.reason.code);
+      expect(rejected.reason.statusCode).toBe(409);
+    }
+    expect(await OfferRedemption.countDocuments({ userId: consumer._id, eligibilityKey: "new_subscriber" })).toBe(1);
+    expect(await OfferCustomerUsage.countDocuments({ userId: consumer._id })).toBe(1);
+  });
+
+  it("rejects a new-subscriber offer after any order has previously been generated", async () => {
+    const consumer = await createConsumer();
+    const offer = await createOffer({ eligibilityAudience: "new_subscriber" });
+    await Subscription.create({
+      userId: consumer._id,
+      productId: new mongoose.Types.ObjectId(),
+      quantity: 1,
+      frequency: "daily",
+      startDate: "2026-01-01",
+      status: "active",
+    });
+    await Order.create({
+      userId: consumer._id,
+      deliveryDate: "2026-06-10",
+      generationRunId: new mongoose.Types.ObjectId(),
+      items: [{
+        subscriptionId: new mongoose.Types.ObjectId(),
+        productId: new mongoose.Types.ObjectId(),
+        productName: "Milk",
+        productQuantity: 1,
+        productUnit: "L",
+        subscriptionQuantity: 1,
+        unitPricePaise: 100,
+        lineTotalPaise: 100,
+      }],
+      totalAmountPaise: 100,
+    });
+
+    await expect(inTransaction((session) => recordOfferRedemption(redemptionInput(offer._id, consumer._id), session)))
+      .rejects.toMatchObject({ statusCode: 409, code: "OFFER_NOT_ELIGIBLE" });
+  });
+
+  it("uses inclusive startsAt and exclusive endsAt with the supplied server time", async () => {
+    const consumer = await createConsumer();
+    const startsAt = new Date("2026-06-01T00:00:00.000Z");
+    const endsAt = new Date("2026-06-02T00:00:00.000Z");
+    const offer = await createOffer({ startsAt, endsAt });
+    await expect(inTransaction((session) => recordOfferRedemption(
+      redemptionInput(offer._id, consumer._id), session, startsAt,
+    ))).resolves.toMatchObject({ replayed: false });
+
+    const otherConsumer = await createConsumer();
+    await expect(inTransaction((session) => recordOfferRedemption(
+      redemptionInput(offer._id, otherConsumer._id), session, endsAt,
+    ))).rejects.toMatchObject({ statusCode: 409, code: "OFFER_NOT_ELIGIBLE" });
+  });
+
+  it("allows scheduled offers in their window and rejects draft, disabled, or mismatched transaction types", async () => {
+    const consumer = await createConsumer();
+    const scheduled = await createOffer({ status: "scheduled" });
+    await expect(inTransaction((session) => recordOfferRedemption(
+      redemptionInput(scheduled._id, consumer._id), session,
+    ))).resolves.toMatchObject({ replayed: false });
+
+    for (const status of ["draft", "disabled"] as const) {
+      const offer = await createOffer({ status });
+      await expect(inTransaction((session) => recordOfferRedemption(
+        redemptionInput(offer._id, consumer._id), session,
+      ))).rejects.toMatchObject({ statusCode: 409, code: "OFFER_NOT_ELIGIBLE" });
+    }
+
+    const orderOffer = await createOffer({ type: "order_discount" });
+    await expect(inTransaction((session) => recordOfferRedemption({
+      ...redemptionInput(orderOffer._id, consumer._id), transactionType: "recharge",
+    }, session))).rejects.toMatchObject({ statusCode: 409, code: "OFFER_NOT_ELIGIBLE" });
+  });
+
+  it("reports discount totals and customer breakdowns from immutable redemption snapshots", async () => {
+    const consumer = new mongoose.Types.ObjectId();
+    const otherConsumer = new mongoose.Types.ObjectId();
+    const offer = new mongoose.Types.ObjectId();
+    await Offer.create({
+      _id: offer,
+      name: "Usage report offer",
+      type: "order_discount",
+      status: "active",
+      valueType: "fixed_paise",
+      value: 500,
+      eligibilityAudience: "all_customers",
+      startsAt: new Date("2026-01-01T00:00:00.000Z"),
+      endsAt: new Date("2027-01-01T00:00:00.000Z"),
+      perCustomerUsageLimit: 5,
+      createdBy: new mongoose.Types.ObjectId(),
+      updatedBy: new mongoose.Types.ObjectId(),
+    });
+    await OfferRedemption.create([
+      redemption({ offerId: offer, userId: consumer }),
+      redemption({ offerId: offer, userId: consumer }),
+      { ...redemption({ offerId: offer, userId: otherConsumer }), snapshot: { ...redemption({ offerId: offer, userId: otherConsumer }).snapshot, type: "recharge_bonus" } },
+    ]);
+
+    await expect(getOfferUsageReport(String(offer))).resolves.toMatchObject({
+      redemptionCount: 3,
+      totalDiscountPaise: 1000,
+      customers: expect.arrayContaining([
+        expect.objectContaining({ userId: String(consumer), redemptionCount: 2, totalDiscountPaise: 1000 }),
+        expect.objectContaining({ userId: String(otherConsumer), redemptionCount: 1, totalDiscountPaise: 0 }),
+      ]),
+    });
+    await expect(getCustomerOfferUsage(String(offer), String(consumer))).resolves.toMatchObject({
+      redemptionCount: 2,
+      totalDiscountPaise: 1000,
+    });
   });
 });

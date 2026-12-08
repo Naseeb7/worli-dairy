@@ -36,6 +36,7 @@ const offerSchema = new mongoose.Schema({
     },
   },
   perCustomerUsageLimit: { type: Number, required: true, min: 1, validate: Number.isSafeInteger },
+  redemptionSequence: { type: Number, required: true, default: 0, min: 0, validate: Number.isSafeInteger, select: false },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, immutable: true },
   updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
 }, { timestamps: true, versionKey: false });
