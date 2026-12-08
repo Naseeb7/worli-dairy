@@ -12,6 +12,7 @@ import { getGenerationCutoffContext } from "../settings/business-calendar.servic
 import { Subscription } from "../subscriptions/subscription.model";
 import { resolveSubscriptionForDate, type SubscriptionScheduleSource } from "../subscriptions/subscription-schedule";
 import { User } from "../users/user.model";
+import { RiderRoute } from "../routes/rider-route.model";
 import { WalletTransaction } from "../wallet/wallet.model";
 import { Order } from "./order.model";
 import { OrderGenerationItem, OrderGenerationRun } from "./order-generation.model";
@@ -466,7 +467,17 @@ async function createOrderAndCompleteItem(
         return;
       }
 
-      const consumer = await User.findById(item.userId).select("assignedRiderId").session(session).lean();
+      const consumer = await User.findById(item.userId).select("assignedRiderId assignedRouteId routeStopOrder").session(session).lean();
+      let riderId = consumer?.assignedRiderId;
+      let route: Record<string, any> | null = null;
+      if (consumer?.assignedRouteId) {
+        route = await RiderRoute.findOne({ _id: consumer.assignedRouteId, riderId, isActive: true }).session(session).lean();
+        if (!route) riderId = undefined;
+      }
+      if (riderId) {
+        const rider = await User.findOne({ _id: riderId, role: "rider", isActive: true }).select("_id").session(session).lean();
+        if (!rider) riderId = undefined;
+      }
 
       const [order] = await Order.create([{
         userId: item.userId,
@@ -476,7 +487,12 @@ async function createOrderAndCompleteItem(
         totalAmountPaise,
         status: "scheduled",
         deliveryStatus: "open",
-        ...(consumer?.assignedRiderId ? { assignedRiderId: consumer.assignedRiderId } : {}),
+        ...(riderId ? { assignedRiderId: riderId } : {}),
+        ...(route && riderId ? {
+          assignedRouteId: route._id,
+          routeName: route.name,
+          ...(consumer?.routeStopOrder !== undefined ? { routeStopOrder: consumer.routeStopOrder } : {}),
+        } : {}),
       }], { session });
       const completion = await OrderGenerationItem.updateOne(
         { _id: item._id, runId, status: "pending", snapshotReady: true },

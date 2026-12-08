@@ -12,6 +12,7 @@ import { instantAtBusinessTime } from "../../utils/business-time";
 import { DEFAULT_APP_SETTINGS } from "../settings/settings.constants";
 import { getActiveBusinessSettings } from "../settings/business-calendar.service";
 import { Order } from "../orders/order.model";
+import type { RiderProductLoadContract } from "@worli-dairy/shared";
 import { OrderGenerationRun } from "../orders/order-generation.model";
 import { User } from "../users/user.model";
 import { recordDeliveryDebit } from "../wallet/wallet.service";
@@ -89,6 +90,9 @@ function stopDto(order: any, customer: any): DeliveryStopContract {
     items: orderLines(order),
     ...(order.notDeliveredReason ? { notDeliveredReason: order.notDeliveredReason } : {}),
     ...(order.assignedRiderId ? { assignedRiderId: String(order.assignedRiderId) } : {}),
+    ...(order.assignedRouteId ? { assignedRouteId: String(order.assignedRouteId) } : {}),
+    ...(order.routeName ? { routeName: order.routeName } : {}),
+    ...(order.routeStopOrder !== undefined ? { routeStopOrder: order.routeStopOrder } : {}),
   };
 }
 
@@ -113,13 +117,35 @@ export async function listTodayDeliveryStops(riderId: string, now = new Date()):
     assignedRiderId: riderId,
     status: "scheduled",
     deliveryStatus: { $in: ["open", "delivered", "not_delivered", "pending_review"] },
-  }).sort({ userId: 1 }).lean();
+  }).sort({ routeName: 1, routeStopOrder: 1, userId: 1 }).lean();
   const customers = await User.find({ _id: { $in: orders.map((order) => order.userId) } }).select("name phone address deliveryInstructions").lean();
   const byId = new Map(customers.map((customer) => [String(customer._id), customer]));
   return orders.flatMap((order) => {
     const customer = byId.get(String(order.userId));
     return customer ? [stopDto(order, customer)] : [];
   });
+}
+
+export async function getTodayRiderLoadSummary(riderId: string, now = new Date()): Promise<RiderProductLoadContract[]> {
+  const settings = await getActiveBusinessSettings(now);
+  return Order.aggregate([
+    { $match: { deliveryDate: settings.lastBusinessDate, assignedRiderId: new mongoose.Types.ObjectId(riderId), status: "scheduled" } },
+    { $unwind: "$items" },
+    {
+      $group: {
+        _id: "$items.productId",
+        productName: { $first: "$items.productName" },
+        productUnit: { $first: "$items.productUnit" },
+        quantity: { $sum: { $multiply: ["$items.productQuantity", "$items.subscriptionQuantity"] } },
+      },
+    },
+    { $sort: { productName: 1 } },
+  ]).then((rows) => rows.map((row) => ({
+    productId: String(row._id),
+    productName: row.productName,
+    productUnit: row.productUnit,
+    quantity: row.quantity,
+  })));
 }
 
 export async function submitRiderDeliveryAction(

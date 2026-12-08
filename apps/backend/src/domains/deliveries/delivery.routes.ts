@@ -6,10 +6,12 @@ import { authenticateOrderGenerationTrigger } from "../../middleware/authenticat
 import { getValidated, validateRequest } from "../../middleware/validate-request";
 import { sendSuccess } from "../../utils/api-response";
 import { MAX_AUDIT_REASON_LENGTH } from "../../utils/validation-limits";
+import { startRiderRoute } from "../routes/route.service";
 import {
   listPendingDeliveryReviews,
   listDeliveryActionHistory,
   listTodayDeliveryStops,
+  getTodayRiderLoadSummary,
   processDeliveryLockout,
   reviewPendingDeliveryAction,
   submitRiderDeliveryAction,
@@ -52,10 +54,18 @@ const reviewSchema = z.object({
   }),
 });
 const actionHistorySchema = z.object({ params: z.object({ orderId }) });
+const startRouteSchema = z.object({ params: z.object({ routeId: z.string().regex(/^[a-f\d]{24}$/i) }) });
 
 riderRouter.use(authenticate, authorizeRole("rider"));
 riderRouter.get("/today", async (req, res) => {
   sendSuccess(res, { stops: await listTodayDeliveryStops(req.user!.id) });
+});
+riderRouter.get("/today/load", async (req, res) => {
+  sendSuccess(res, { products: await getTodayRiderLoadSummary(req.user!.id) });
+});
+riderRouter.post("/routes/:routeId/start", validateRequest(startRouteSchema), async (req, res) => {
+  const { params } = getValidated<z.infer<typeof startRouteSchema>>(req);
+  sendSuccess(res, await startRiderRoute(params.routeId, req.user!.id));
 });
 riderRouter.post("/:orderId/actions", validateRequest(actionSchema), async (req, res) => {
   const { params, body } = getValidated<z.infer<typeof actionSchema>>(req);

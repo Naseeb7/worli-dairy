@@ -12,6 +12,7 @@ import { getGenerationCutoffContext } from "../src/domains/settings/business-cal
 import { BusinessCutoffEvent, Settings, SettingsRevision } from "../src/domains/settings/settings.model";
 import { Subscription } from "../src/domains/subscriptions/subscription.model";
 import { User } from "../src/domains/users/user.model";
+import { RiderRoute } from "../src/domains/routes/rider-route.model";
 import { Wallet, WalletTransaction } from "../src/domains/wallet/wallet.model";
 import { addBusinessDays, businessTimeAt, instantAtBusinessTime } from "../src/utils/business-time";
 
@@ -79,7 +80,7 @@ integrationDescribe("order generation integration", () => {
   beforeAll(async () => {
     await mongoose.connect(env.MONGODB_URI, { dbName: `worli_order_test_${randomUUID().slice(0, 8)}` });
     await Promise.all([
-      User.init(), Product.init(), Settings.init(), SettingsRevision.init(), BusinessCutoffEvent.init(), Subscription.init(), Wallet.init(), WalletTransaction.init(),
+      User.init(), RiderRoute.init(), Product.init(), Settings.init(), SettingsRevision.init(), BusinessCutoffEvent.init(), Subscription.init(), Wallet.init(), WalletTransaction.init(),
       Order.init(), OrderGenerationRun.init(), OrderGenerationItem.init(),
     ]);
   });
@@ -87,7 +88,7 @@ integrationDescribe("order generation integration", () => {
   afterEach(async () => {
     await Promise.all([
       Order.deleteMany({}), OrderGenerationItem.deleteMany({}), OrderGenerationRun.deleteMany({}),
-      WalletTransaction.deleteMany({}), Wallet.deleteMany({}), Subscription.deleteMany({}), Product.deleteMany({}),
+      WalletTransaction.deleteMany({}), Wallet.deleteMany({}), Subscription.deleteMany({}), Product.deleteMany({}), RiderRoute.deleteMany({}),
       BusinessCutoffEvent.deleteMany({}), SettingsRevision.deleteMany({}), Settings.deleteMany({}), User.deleteMany({}),
     ]);
   });
@@ -139,7 +140,8 @@ integrationDescribe("order generation integration", () => {
     const inactiveProduct = await Product.create({ name: "Generation Inactive Milk", pricePaise: 800, quantity: 1, unit: "L", isActive: false });
     const eligibleUser = await createConsumer("Eligible Consumer");
     const assignedRider = await User.create({ name: "Assigned Delivery Rider", phone: `9${randomUUID().replace(/\D/g, "").slice(0, 9)}`, role: "rider" });
-    await User.updateOne({ _id: eligibleUser._id }, { $set: { assignedRiderId: assignedRider._id } });
+    const assignedRoute = await RiderRoute.create({ name: "Generation Snapshot Route", riderId: assignedRider._id, isActive: true });
+    await User.updateOne({ _id: eligibleUser._id }, { $set: { assignedRiderId: assignedRider._id, assignedRouteId: assignedRoute._id, routeStopOrder: 3 } });
     const excludedUser = await createConsumer("Late Recharge Consumer");
     const activeSub = await createSubscription(eligibleUser._id, activeProduct._id);
     const unavailableSub = await createSubscription(eligibleUser._id, inactiveProduct._id);
@@ -176,6 +178,9 @@ integrationDescribe("order generation integration", () => {
       status: "scheduled",
       deliveryStatus: "open",
       assignedRiderId: assignedRider._id,
+      assignedRouteId: assignedRoute._id,
+      routeName: assignedRoute.name,
+      routeStopOrder: 3,
       totalAmountPaise: 10000,
       items: [{ subscriptionId: activeSub._id, productId: activeProduct._id, unitPricePaise: 5000, lineTotalPaise: 10000 }],
     });
