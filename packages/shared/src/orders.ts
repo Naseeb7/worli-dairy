@@ -59,6 +59,9 @@ export interface DeliveryStopContract {
   items: OrderLineContract[];
   notDeliveredReason?: DeliveryNotDeliveredReason;
   assignedRiderId?: string;
+  assignedRouteId?: string;
+  routeName?: string;
+  routeStopOrder?: number;
 }
 
 export interface OrderLineContract {
@@ -82,6 +85,9 @@ export interface OrderContract {
   deliveryStatus?: DeliveryStatus;
   deliveredAt?: string;
   assignedRiderId?: string;
+  assignedRouteId?: string;
+  routeName?: string;
+  routeStopOrder?: number;
   notDeliveredReason?: DeliveryNotDeliveredReason;
   cancelledAt?: string;
   cancelledBy?: string;
