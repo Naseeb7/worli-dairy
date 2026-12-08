@@ -12,6 +12,7 @@ export const walletTransactionTypes = WALLET_TRANSACTION_TYPES;
 const walletTransactionSchema = new mongoose.Schema({
   userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
   walletId: { type: mongoose.Schema.Types.ObjectId, ref: "Wallet", required: true },
+  rechargeId: { type: mongoose.Schema.Types.ObjectId, ref: "Recharge", immutable: true },
   type: { type: String, enum: walletTransactionTypes, required: true },
   amountPaise: { type: Number, required: true, min: 1, validate: Number.isSafeInteger },
   balanceDeltaPaise: { type: Number, required: true, validate: Number.isSafeInteger },
@@ -22,6 +23,10 @@ const walletTransactionSchema = new mongoose.Schema({
 
 walletTransactionSchema.index({ userId: 1, idempotencyKey: 1 }, { unique: true });
 walletTransactionSchema.index({ userId: 1, createdAt: -1, _id: -1 });
+walletTransactionSchema.index(
+  { rechargeId: 1, type: 1 },
+  { unique: true, partialFilterExpression: { rechargeId: { $type: "objectId" } } },
+);
 
 export type WalletRecord = InferSchemaType<typeof walletSchema>;
 export type WalletTransactionRecord = InferSchemaType<typeof walletTransactionSchema>;

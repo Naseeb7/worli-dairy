@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 import { Offer } from "../src/domains/offers/offer.model";
 import { OfferCustomerUsage } from "../src/domains/offers/offer-customer-usage.model";
 import { OfferRedemption } from "../src/domains/offers/offer-redemption.model";
+import { calculateRechargeBonusPaise } from "../src/domains/offers/offer.service";
 
 const ids = {
   user: new mongoose.Types.ObjectId(),
@@ -11,6 +12,12 @@ const ids = {
 };
 
 describe("offer model foundations", () => {
+  it("calculates recharge bonuses independently from capped order discounts with paise flooring", () => {
+    expect(calculateRechargeBonusPaise({ valueType: "fixed_paise", value: 15_000 }, 10_000)).toBe(15_000);
+    expect(calculateRechargeBonusPaise({ valueType: "percentage", value: 15 }, 101)).toBe(15);
+    expect(calculateRechargeBonusPaise({ valueType: "percentage", value: 100 }, Number.MAX_SAFE_INTEGER)).toBe(Number.MAX_SAFE_INTEGER);
+  });
+
   it("accepts configured offer types and rejects invalid percentage values and date ranges", async () => {
     const valid = new Offer({
       name: "New subscriber bonus",
