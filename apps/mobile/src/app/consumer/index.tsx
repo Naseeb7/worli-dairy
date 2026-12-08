@@ -1,5 +1,112 @@
-import { RolePlaceholder } from '@/components/role-placeholder';
+import { Link } from 'expo-router';
+import { useCallback, useEffect, useState } from 'react';
+import { StyleSheet, View } from 'react-native';
+
+import { ActionButton } from '@/components/ui/action-button';
+import { AppScreen } from '@/components/ui/app-screen';
+import { StatePanel } from '@/components/ui/state-panel';
+import { Text } from '@/components/ui/text';
+import { Spacing } from '@/constants/theme';
+import { useSession } from '@/features/auth/session-context';
+import { FREQUENCY_LABELS, formatRupees } from '@/features/consumer/format';
+import { getWallet, listProducts, listSubscriptions } from '@/features/consumer/api';
+import type { Product, Subscription, Wallet } from '@/features/consumer/types';
+import { useTheme } from '@/hooks/use-theme';
+import ConsumerSignInScreen from './sign-in';
+
+type HomeData = { wallet: Wallet; subscriptions: Subscription[]; products: Product[] };
 
 export default function ConsumerHome() {
-  return <RolePlaceholder role="consumer" title="Your dairy, made simple" message="Your daily delivery and subscription overview will appear here." />;
+  const theme = useTheme();
+  const { accessToken } = useSession();
+  const [data, setData] = useState<HomeData | null>(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(async () => {
+    if (!accessToken) return;
+    setLoading(true);
+    setError('');
+    try {
+      const [wallet, subscriptions, products] = await Promise.all([
+        getWallet(accessToken),
+        listSubscriptions(accessToken),
+        listProducts(),
+      ]);
+      setData({ wallet, subscriptions, products });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not load your overview.');
+    } finally {
+      setLoading(false);
+    }
+  }, [accessToken]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  if (!accessToken) return <ConsumerSignInScreen />;
+  if (loading) return <AppScreen><StatePanel kind="loading" title="Loading your home" message="Getting your wallet and subscriptions." /></AppScreen>;
+  if (error) return <AppScreen><StatePanel kind="error" title="Home could not load" message={error} /><ActionButton onPress={() => void load()} title="Try again" /></AppScreen>;
+  if (!data) return <AppScreen><StatePanel title="No overview available" message="Try again to load your account." /><ActionButton onPress={() => void load()} title="Try again" /></AppScreen>;
+
+  const activeSubscriptions = data.subscriptions.filter((subscription) => subscription.status === 'active');
+  const productById = new Map(data.products.map((product) => [product._id, product]));
+
+  return (
+    <AppScreen>
+      <View style={styles.header}>
+        <Text variant="caption" style={{ color: theme.primary, fontWeight: '700' }}>WORLI DAIRY</Text>
+        <Text variant="title">Good day</Text>
+        <Text style={{ color: theme.textSecondary }}>Here is your Consumer overview.</Text>
+      </View>
+
+      <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
+        <Text variant="heading">Wallet balance</Text>
+        <Text variant="title" style={{ color: theme.primary }}>{formatRupees(data.wallet.balancePaise)}</Text>
+        {data.wallet.balancePaise === 0 ? (
+          <Text style={{ color: theme.danger }}>Your wallet has no balance. Recharge is not available in the current Consumer API.</Text>
+        ) : null}
+        <Link href="/consumer/wallet" asChild>
+          <ActionButton title="View wallet" style={StyleSheet.flatten(styles.secondaryButton)} />
+        </Link>
+      </View>
+
+      <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
+        <Text variant="heading">Active subscriptions</Text>
+        <Text style={{ color: theme.textSecondary }}>{activeSubscriptions.length} active</Text>
+        {activeSubscriptions.length === 0 ? (
+          <Text style={{ color: theme.textSecondary }}>You do not have an active subscription yet.</Text>
+        ) : activeSubscriptions.slice(0, 3).map((subscription) => {
+          const product = productById.get(subscription.productId);
+          return (
+            <Text key={subscription._id}>
+              {product?.name ?? 'Product'} · {subscription.quantity} · {FREQUENCY_LABELS[subscription.frequency]}
+            </Text>
+          );
+        })}
+        <Link href="/consumer/subscriptions" asChild>
+          <ActionButton title="View subscriptions" style={StyleSheet.flatten(styles.secondaryButton)} />
+        </Link>
+      </View>
+
+      <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
+        <Text variant="heading">Next delivery</Text>
+        <Text style={{ color: theme.textSecondary }}>
+          Delivery details are pending integration because the Consumer API does not provide an order or next-delivery endpoint.
+        </Text>
+      </View>
+
+      <Text variant="heading">Key actions</Text>
+      <View style={styles.actions}>
+        <Link href="/consumer/catalog" asChild><ActionButton title="Browse catalogue" /></Link>
+        <Link href="/consumer/create-subscription" asChild><ActionButton title="Create subscription" /></Link>
+      </View>
+    </AppScreen>
+  );
 }
+
+const styles = StyleSheet.create({
+  header: { gap: Spacing.two, paddingTop: Spacing.two },
+  card: { padding: Spacing.three, borderWidth: 1, borderRadius: 14, gap: Spacing.two },
+  actions: { gap: Spacing.two },
+  secondaryButton: { minHeight: 44, alignSelf: 'flex-start' },
+});
