@@ -6,8 +6,16 @@ import { z } from "zod";
 import { getValidated, validateRequest } from "../../middleware/validate-request";
 import { assignConsumerToRider } from "../routes/route.service";
 import { MAX_AUDIT_REASON_LENGTH } from "../../utils/validation-limits";
+import { updateConsumerDeliveryInstructions } from "./user.service";
 
 const router = Router();
+const deliveryInstructionsSchema = z.object({ body: z.object({
+  deliveryInstructions: z.string().trim().max(1000).nullable(),
+}).strict() });
+router.patch("/me/delivery-instructions", authenticate, authorizeRole("consumer"), validateRequest(deliveryInstructionsSchema), async (req, res) => {
+  const { body } = getValidated<z.infer<typeof deliveryInstructionsSchema>>(req);
+  sendSuccess(res, await updateConsumerDeliveryInstructions(req.user!.id, body.deliveryInstructions));
+});
 router.get("/", authenticate, authorizeRole("admin"), async (_req, res) => {
   const users = await User.find().select("name phone role isActive assignedRiderId assignedRouteId routeStopOrder createdAt updatedAt").sort({ name: 1 }).lean();
   sendSuccess(res, users);

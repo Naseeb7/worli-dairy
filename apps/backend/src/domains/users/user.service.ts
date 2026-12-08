@@ -1,5 +1,5 @@
 import mongoose from "mongoose";
-import { API_ERROR_CODES } from "@worli-dairy/shared";
+import { API_ERROR_CODES, type ConsumerDeliveryInstructionsContract } from "@worli-dairy/shared";
 import { AppError } from "../../middleware/error-handler";
 import { User } from "./user.model";
 
@@ -27,5 +27,23 @@ export async function assignRiderToConsumer(userId: string, riderId: string | nu
     name: consumer.name,
     role: consumer.role,
     ...(consumer.assignedRiderId ? { assignedRiderId: String(consumer.assignedRiderId) } : {}),
+  };
+}
+export async function updateConsumerDeliveryInstructions(
+  userId: string,
+  deliveryInstructions: string | null,
+): Promise<ConsumerDeliveryInstructionsContract> {
+  const update = deliveryInstructions === null
+    ? { $unset: { deliveryInstructions: 1 } }
+    : { $set: { deliveryInstructions: deliveryInstructions.trim() } };
+  const user = await User.findOneAndUpdate(
+    { _id: userId, role: "consumer", isActive: true },
+    update,
+    { returnDocument: "after", runValidators: true },
+  ).select("address deliveryInstructions").lean();
+  if (!user) throw new AppError(404, API_ERROR_CODES.NOT_FOUND, "Consumer not found");
+  return {
+    ...(user.address ? { address: user.address } : {}),
+    ...(user.deliveryInstructions ? { deliveryInstructions: user.deliveryInstructions } : {}),
   };
 }

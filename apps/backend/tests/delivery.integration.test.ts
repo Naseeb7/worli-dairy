@@ -2,7 +2,8 @@ import mongoose from "mongoose";
 import { randomUUID } from "node:crypto";
 import { env } from "../src/config/env";
 import { Order } from "../src/domains/orders/order.model";
-import { OrderGenerationRun } from "../src/domains/orders/order-generation.model";
+import { AddOn } from "../src/domains/orders/add-on.model";
+import { OrderGenerationItem, OrderGenerationRun } from "../src/domains/orders/order-generation.model";
 import { DeliveryAction } from "../src/domains/deliveries/delivery-action.model";
 import {
   listTodayDeliveryStops,
@@ -13,6 +14,8 @@ import {
 import { User } from "../src/domains/users/user.model";
 import { BusinessCutoffEvent, Settings, SettingsRevision } from "../src/domains/settings/settings.model";
 import { Wallet, WalletTransaction } from "../src/domains/wallet/wallet.model";
+import { listConsumerDeliveryCalendar } from "../src/domains/deliveries/consumer-calendar.service";
+import { updateConsumerDeliveryInstructions } from "../src/domains/users/user.service";
 
 const runIntegration = process.env.RUN_DELIVERY_INTEGRATION_TESTS === "true";
 const integrationDescribe = runIntegration ? describe : describe.skip;
@@ -26,14 +29,14 @@ integrationDescribe("delivery lifecycle integration", () => {
   beforeAll(async () => {
     await mongoose.connect(env.MONGODB_URI, { dbName: `worli_delivery_test_${randomUUID().slice(0, 8)}` });
     await Promise.all([
-      User.init(), Order.init(), OrderGenerationRun.init(), DeliveryAction.init(), Wallet.init(), WalletTransaction.init(),
+      User.init(), Order.init(), AddOn.init(), OrderGenerationRun.init(), OrderGenerationItem.init(), DeliveryAction.init(), Wallet.init(), WalletTransaction.init(),
       Settings.init(), SettingsRevision.init(), BusinessCutoffEvent.init(),
     ]);
   }, 30_000);
 
   beforeEach(async () => {
     await Promise.all([
-      DeliveryAction.deleteMany({}), Order.deleteMany({}), OrderGenerationRun.deleteMany({}),
+      DeliveryAction.deleteMany({}), Order.deleteMany({}), AddOn.deleteMany({}), OrderGenerationItem.deleteMany({}), OrderGenerationRun.deleteMany({}),
       WalletTransaction.deleteMany({}), Wallet.deleteMany({}), User.deleteMany({}),
       BusinessCutoffEvent.deleteMany({}), SettingsRevision.deleteMany({}), Settings.deleteMany({}),
     ]);
@@ -73,14 +76,15 @@ integrationDescribe("delivery lifecycle integration", () => {
     balancePaise = 10_000,
     userId = consumer,
     pricing: { subtotalAmountPaise?: number; discountAmountPaise?: number; totalAmountPaise?: number } = {},
+    deliveryDate = "2026-12-09",
   ) {
     const subtotalAmountPaise = pricing.subtotalAmountPaise ?? 2500;
     const discountAmountPaise = pricing.discountAmountPaise ?? 0;
     const totalAmountPaise = pricing.totalAmountPaise ?? subtotalAmountPaise - discountAmountPaise;
-    await Wallet.create({ userId, balancePaise });
+    await Wallet.findOneAndUpdate({ userId }, { $setOnInsert: { userId, balancePaise } }, { upsert: true, setDefaultsOnInsert: true });
     return Order.create({
       userId,
-      deliveryDate: "2026-12-09",
+      deliveryDate,
       generationRunId,
       items: [{
         subscriptionId: new mongoose.Types.ObjectId(),
@@ -288,5 +292,78 @@ integrationDescribe("delivery lifecycle integration", () => {
     expect(await DeliveryAction.countDocuments({ orderId: order._id, status: "pending_review" })).toBe(1);
     expect((await Wallet.findOne({ userId: consumer }).lean())?.balancePaise).toBe(10_000);
     expect(await WalletTransaction.countDocuments({ userId: consumer })).toBe(0);
+  });
+
+  it("returns only this consumer's persisted delivered, skipped and not-delivered calendar entries", async () => {
+    const delivered = await createOrder();
+    await Order.updateOne({ _id: delivered._id }, { $set: { deliveryStatus: "delivered", deliveredAt: new Date("2026-12-09T01:00:00.000Z") } });
+    const notDelivered = await createOrder(10_000, consumer, {}, "2026-12-11");
+    await Order.updateOne({ _id: notDelivered._id }, { $set: { deliveryStatus: "not_delivered", notDeliveredReason: "gate locked" } });
+
+    const skippedRun = await OrderGenerationRun.create({
+      businessDate: "2026-12-10", cutoffAt: new Date("2026-12-09T14:30:00.000Z"), settingsRevision: 0,
+      settingsSnapshot: { subscriptionCutoff: "20:00", riderLockout: "07:00", timezone: "Asia/Kolkata" }, status: "completed",
+    });
+    await OrderGenerationItem.create({
+      runId: skippedRun._id, userId: consumer, status: "completed", snapshotReady: true,
+      subscriptionResults: [{ subscriptionId: new mongoose.Types.ObjectId(), outcome: "skipped", reason: "paused" }],
+    });
+
+    const otherConsumer = await User.create({ name: "Other Calendar Consumer", phone: `9${Date.now()}008`, role: "consumer" });
+    await createOrder(1000, otherConsumer._id);
+
+    const entries = await listConsumerDeliveryCalendar(String(consumer), "2026-12-09", "2026-12-11");
+    expect(entries).toEqual([
+      expect.objectContaining({ deliveryDate: "2026-12-09", status: "delivered", orderId: String(delivered._id) }),
+      expect.objectContaining({ deliveryDate: "2026-12-10", status: "skipped", reason: "paused" }),
+      expect.objectContaining({ deliveryDate: "2026-12-11", status: "not_delivered", reason: "gate locked" }),
+    ]);
+  });
+
+  it("persists changed instructions and exposes the latest value in Rider stop details", async () => {
+    const order = await createOrder();
+    await Order.updateOne({ _id: order._id }, { $set: { assignedRiderId: rider } });
+    const updated = await updateConsumerDeliveryInstructions(String(consumer), "Call on arrival; use the side entrance");
+    expect(updated).toMatchObject({ address: "12 Dairy Lane, Mumbai", deliveryInstructions: "Call on arrival; use the side entrance" });
+
+    const stops = await listTodayDeliveryStops(String(rider), new Date("2026-12-09T02:00:00.000Z"));
+    expect(stops).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        orderId: String(order._id),
+        customer: expect.objectContaining({
+          address: "12 Dairy Lane, Mumbai",
+          deliveryInstructions: "Call on arrival; use the side entrance",
+        }),
+      }),
+    ]));
+  });
+
+  it("debits the full add-on order amount once only after successful delivery", async () => {
+    const wallet = await Wallet.create({ userId: consumer, balancePaise: 5000 });
+    const addOn = await AddOn.create({
+      userId: consumer, productId: new mongoose.Types.ObjectId(), quantity: 3,
+      deliveryDate: "2026-12-09", idempotencyKey: "delivery-addon-debit", status: "pending",
+    });
+    const order = await Order.create({
+      userId: consumer,
+      deliveryDate: "2026-12-09",
+      generationRunId,
+      items: [{
+        addOnId: addOn._id, productId: addOn.productId, productName: "Yogurt", productQuantity: 2,
+        productUnit: "cup", subscriptionQuantity: 3, unitPricePaise: 225, lineTotalPaise: 675,
+      }],
+      subtotalAmountPaise: 675,
+      discountAmountPaise: 0,
+      totalAmountPaise: 675,
+      status: "scheduled",
+      assignedRiderId: rider,
+      deliveryStatus: "open",
+    });
+    const receivedAt = new Date("2026-12-09T01:29:59.999Z");
+    await submitRiderDeliveryAction(String(rider), String(order._id), deliveredInput("addon-delivery-debit"), receivedAt);
+    await submitRiderDeliveryAction(String(rider), String(order._id), deliveredInput("addon-delivery-debit"), receivedAt);
+
+    expect((await Wallet.findById(wallet._id).lean())?.balancePaise).toBe(4325);
+    expect(await WalletTransaction.countDocuments({ userId: consumer, type: "delivery_debit", amountPaise: 675 })).toBe(1);
   });
 });
