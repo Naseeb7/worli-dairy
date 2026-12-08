@@ -14,6 +14,7 @@ import { OrderGenerationItem, OrderGenerationRun } from "./order-generation.mode
 const MAX_ATTEMPTS_PER_CYCLE = 3;
 const RETRY_BACKOFF_MS = [1_000, 5_000] as const;
 const RUN_LEASE_MS = 5 * 60 * 1_000;
+const LEASE_HEARTBEAT_INTERVAL_MS = Math.floor(RUN_LEASE_MS / 3);
 
 type GenerationContext = { deliveryDate: string; cutoffAt: Date };
 type GenerationRunContext = GenerationContext & {
@@ -60,6 +61,122 @@ class GenerationDataError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "GenerationDataError";
+  }
+}
+
+class LeaseLostError extends Error {
+  constructor() {
+    super("Order generation lease is no longer owned by this worker");
+    this.name = "LeaseLostError";
+  }
+}
+
+export class GenerationLease {
+  // Serialize heartbeat writes with fenced transactions so they cannot conflict on the run document.
+  private queue: Promise<void> = Promise.resolve();
+  private stopped = false;
+  private lost = false;
+  private heartbeatTask?: Promise<void>;
+  private heartbeatTimer?: ReturnType<typeof setTimeout>;
+  private wakeHeartbeat?: () => void;
+
+  constructor(private readonly runId: mongoose.Types.ObjectId, private readonly token: string) {}
+
+  start(): void {
+    this.heartbeatTask = (async () => {
+      while (!this.stopped) {
+        await new Promise<void>((resolve) => {
+          this.wakeHeartbeat = resolve;
+          this.heartbeatTimer = setTimeout(resolve, LEASE_HEARTBEAT_INTERVAL_MS);
+        });
+        this.heartbeatTimer = undefined;
+        this.wakeHeartbeat = undefined;
+        if (this.stopped) return;
+        try {
+          await this.exclusive(async () => {
+            const now = new Date();
+            const renewed = await OrderGenerationRun.findOneAndUpdate(
+              { _id: this.runId, status: "running", leaseToken: this.token, leaseUntil: { $gt: now } },
+              { $set: { leaseUntil: new Date(now.getTime() + RUN_LEASE_MS) } },
+              { returnDocument: "after" },
+            ).lean();
+            if (!renewed) throw new LeaseLostError();
+          });
+        } catch {
+          this.lost = true;
+          return;
+        }
+      }
+    })();
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    if (this.heartbeatTimer) clearTimeout(this.heartbeatTimer);
+    this.wakeHeartbeat?.();
+    await this.heartbeatTask;
+  }
+
+  async withFencedTransaction<T>(operation: (session: mongoose.ClientSession) => Promise<T>): Promise<T> {
+    return this.exclusive(async () => {
+      const session = await mongoose.startSession();
+      try {
+        return await session.withTransaction(async () => {
+          const now = new Date();
+          const owned = await OrderGenerationRun.findOneAndUpdate(
+            { _id: this.runId, status: "running", leaseToken: this.token, leaseUntil: { $gt: now } },
+            { $set: { leaseUntil: new Date(now.getTime() + RUN_LEASE_MS) } },
+            { returnDocument: "after", session },
+          ).lean();
+          if (!owned) throw new LeaseLostError();
+          return operation(session);
+        }) as T;
+      } finally {
+        await session.endSession();
+      }
+    });
+  }
+
+  async incrementAttempt(): Promise<Record<string, any> | null> {
+    return this.exclusive(async () => {
+      const now = new Date();
+      return OrderGenerationRun.findOneAndUpdate(
+        { _id: this.runId, status: "running", leaseToken: this.token, leaseUntil: { $gt: now } },
+        {
+          $inc: { attemptCount: 1, attemptsInCycle: 1 },
+          $set: { lastAttemptAt: now, leaseUntil: new Date(now.getTime() + RUN_LEASE_MS) },
+        },
+        { returnDocument: "after" },
+      ).lean();
+    });
+  }
+
+  async finish(set: Record<string, unknown>): Promise<Record<string, any>> {
+    return this.withFencedTransaction(async (session) => {
+      const run = await OrderGenerationRun.findOneAndUpdate(
+        { _id: this.runId, status: "running", leaseToken: this.token, leaseUntil: { $gt: new Date() } },
+        { $set: set, $unset: { leaseToken: 1, leaseUntil: 1 } },
+        { returnDocument: "after", session },
+      ).lean();
+      if (!run) throw new LeaseLostError();
+      return run;
+    });
+  }
+
+  private async exclusive<T>(operation: () => Promise<T>): Promise<T> {
+    const previous = this.queue;
+    let release!: () => void;
+    this.queue = new Promise<void>((resolve) => { release = resolve; });
+    await previous;
+    try {
+      if (this.lost) throw new LeaseLostError();
+      return await operation();
+    } catch (error) {
+      if (error instanceof LeaseLostError) this.lost = true;
+      throw error;
+    } finally {
+      release();
+    }
   }
 }
 
@@ -259,13 +376,17 @@ async function buildCustomerSnapshot(
   return { subscriptionResults, walletBalancePaiseAtCutoff, walletEligibleAtCutoff };
 }
 
-async function getOrCreateItem(runId: mongoose.Types.ObjectId, userId: mongoose.Types.ObjectId) {
+async function getOrCreateItem(
+  runId: mongoose.Types.ObjectId,
+  userId: mongoose.Types.ObjectId,
+  lease: GenerationLease,
+) {
   try {
-    return await OrderGenerationItem.findOneAndUpdate(
-      { runId, userId },
-      { $setOnInsert: { runId, userId, status: "pending", snapshotReady: false } },
-      { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
-    ).lean();
+    return await lease.withFencedTransaction(async (session) => OrderGenerationItem.findOneAndUpdate(
+        { runId, userId },
+        { $setOnInsert: { runId, userId, status: "pending", snapshotReady: false } },
+        { upsert: true, returnDocument: "after", setDefaultsOnInsert: true, session },
+      ).lean());
   } catch (error) {
     if (!isDuplicateKeyError(error)) throw error;
     const existing = await OrderGenerationItem.findOne({ runId, userId }).lean();
@@ -275,43 +396,56 @@ async function getOrCreateItem(runId: mongoose.Types.ObjectId, userId: mongoose.
 }
 
 async function persistItemSnapshot(
+  runId: mongoose.Types.ObjectId,
   itemId: mongoose.Types.ObjectId,
   snapshot: CustomerSnapshot,
+  lease: GenerationLease,
 ) {
-  await OrderGenerationItem.updateOne(
-    { _id: itemId, status: "pending", snapshotReady: false },
-    { $set: { ...snapshot, snapshotReady: true } },
-  );
-  return OrderGenerationItem.findById(itemId).lean();
+  return lease.withFencedTransaction(async (session) => {
+    await OrderGenerationItem.updateOne(
+      { _id: itemId, runId, status: "pending", snapshotReady: false },
+      { $set: { ...snapshot, snapshotReady: true } },
+      { session },
+    );
+    return OrderGenerationItem.findById(itemId).session(session).lean();
+  });
 }
 
-async function completeWithoutOrder(itemId: mongoose.Types.ObjectId): Promise<void> {
-  await OrderGenerationItem.updateOne(
-    { _id: itemId, status: "pending", snapshotReady: true },
-    { $set: { status: "completed", completedAt: new Date() } },
-  );
+async function completeWithoutOrder(
+  runId: mongoose.Types.ObjectId,
+  itemId: mongoose.Types.ObjectId,
+  lease: GenerationLease,
+): Promise<void> {
+  await lease.withFencedTransaction(async (session) => {
+    await OrderGenerationItem.updateOne(
+      { _id: itemId, runId, status: "pending", snapshotReady: true },
+      { $set: { status: "completed", completedAt: new Date() } },
+      { session },
+    );
+  });
 }
 
 async function createOrderAndCompleteItem(
   item: Record<string, any>,
   deliveryDate: string,
   runId: mongoose.Types.ObjectId,
+  lease: GenerationLease,
 ): Promise<void> {
   const lineItems = item.subscriptionResults
     .filter((result: SubscriptionResult) => result.outcome === "included" && result.productSnapshot)
     .map((result: SubscriptionResult) => result.productSnapshot);
-  if (lineItems.length === 0) return completeWithoutOrder(item._id);
+  if (lineItems.length === 0) return completeWithoutOrder(runId, item._id, lease);
 
   const totalAmountPaise = lineItems.reduce((total: number, line: NonNullable<SubscriptionResult["productSnapshot"]>) => total + line.lineTotalPaise, 0);
   if (!Number.isSafeInteger(totalAmountPaise) || totalAmountPaise <= 0) {
     throw new GenerationDataError("Order total is not a safe positive integer");
   }
 
-  const session = await mongoose.startSession();
   try {
-    await session.withTransaction(async () => {
+    await lease.withFencedTransaction(async (session) => {
       const currentItem = await OrderGenerationItem.findOne({
         _id: item._id,
+        runId,
         status: "pending",
         snapshotReady: true,
       }).session(session).lean();
@@ -336,7 +470,7 @@ async function createOrderAndCompleteItem(
         status: "scheduled",
       }], { session });
       const completion = await OrderGenerationItem.updateOne(
-        { _id: item._id, status: "pending", snapshotReady: true },
+        { _id: item._id, runId, status: "pending", snapshotReady: true },
         { $set: { status: "completed", orderId: order._id, completedAt: new Date() } },
         { session },
       );
@@ -349,17 +483,16 @@ async function createOrderAndCompleteItem(
 
       const existingOrder = await Order.findOne({ userId: item.userId, deliveryDate }).lean();
       if (existingOrder) {
-        await OrderGenerationItem.updateOne(
-          { _id: item._id, status: "pending" },
-          { $set: { status: "completed", orderId: existingOrder._id, completedAt: new Date() } },
-        );
+        await lease.withFencedTransaction(async (session) => OrderGenerationItem.updateOne(
+            { _id: item._id, runId, status: "pending" },
+            { $set: { status: "completed", orderId: existingOrder._id, completedAt: new Date() } },
+            { session },
+          ));
         const linkedItem = await OrderGenerationItem.findById(item._id).lean();
         if (linkedItem?.status === "completed") return;
       }
     }
     throw error;
-  } finally {
-    await session.endSession();
   }
 }
 
@@ -369,19 +502,20 @@ async function processCustomer(
   subscriptions: Array<Record<string, any>>,
   deliveryDate: string,
   cutoffAt: Date,
+  lease: GenerationLease,
 ): Promise<void> {
-  let item = await getOrCreateItem(runId, userId);
+  let item = await getOrCreateItem(runId, userId, lease);
   if (item.status === "completed") return;
   if (item.status === "failed") throw new Error(item.failureSummary ?? "Generation result requires Admin attention");
 
   if (!item.snapshotReady) {
     const snapshot = await buildCustomerSnapshot(userId, subscriptions, deliveryDate, cutoffAt);
-    item = await persistItemSnapshot(item._id, snapshot);
+    item = await persistItemSnapshot(runId, item._id, snapshot, lease);
     if (!item) throw new Error("Generation result could not be reloaded after snapshotting");
     if (item.status === "completed") return;
   }
 
-  await createOrderAndCompleteItem(item, deliveryDate, runId);
+  await createOrderAndCompleteItem(item, deliveryDate, runId, lease);
   const saved = await OrderGenerationItem.findById(item._id).lean();
   if (saved?.status !== "completed") throw new Error("Customer order generation did not complete atomically");
 }
@@ -390,16 +524,29 @@ async function recordCustomerFailure(
   runId: mongoose.Types.ObjectId,
   userId: mongoose.Types.ObjectId,
   error: unknown,
+  lease: GenerationLease,
 ): Promise<void> {
-  const item = await getOrCreateItem(runId, userId);
-  if (item.status === "completed") return;
-  await OrderGenerationItem.updateOne(
-    { _id: item._id, status: { $ne: "completed" } },
-    { $set: { status: "failed", failureSummary: failureMessage(error) } },
-  );
+  await lease.withFencedTransaction(async (session) => {
+    const item = await OrderGenerationItem.findOneAndUpdate(
+      { runId, userId },
+      { $setOnInsert: { runId, userId, status: "pending", snapshotReady: false } },
+      { upsert: true, returnDocument: "after", setDefaultsOnInsert: true, session },
+    ).lean();
+    if (!item || item.status === "completed") return;
+    await OrderGenerationItem.updateOne(
+      { _id: item._id, runId, status: { $ne: "completed" } },
+      { $set: { status: "failed", failureSummary: failureMessage(error) } },
+      { session },
+    );
+  });
 }
 
-async function processAttempt(runId: mongoose.Types.ObjectId, deliveryDate: string, cutoffAt: Date) {
+async function processAttempt(
+  runId: mongoose.Types.ObjectId,
+  deliveryDate: string,
+  cutoffAt: Date,
+  lease: GenerationLease,
+) {
   const subscriptions = await Subscription.find({
     status: { $in: ["active", "product_unavailable"] },
     startDate: { $lte: deliveryDate },
@@ -416,8 +563,9 @@ async function processAttempt(runId: mongoose.Types.ObjectId, deliveryDate: stri
   const permanentErrors: unknown[] = [];
   for (const [userId, userSubscriptions] of byUser) {
     try {
-      await processCustomer(runId, new mongoose.Types.ObjectId(userId), userSubscriptions, deliveryDate, cutoffAt);
+      await processCustomer(runId, new mongoose.Types.ObjectId(userId), userSubscriptions, deliveryDate, cutoffAt, lease);
     } catch (error) {
+      if (error instanceof LeaseLostError) throw error;
       if (isDuplicateKeyError(error)) {
         const completed = await OrderGenerationItem.findOne({ runId, userId, status: "completed" }).lean();
         if (completed) continue;
@@ -425,7 +573,7 @@ async function processAttempt(runId: mongoose.Types.ObjectId, deliveryDate: stri
       if (isTransientError(error)) {
         transientErrors.push(error);
       } else {
-        await recordCustomerFailure(runId, new mongoose.Types.ObjectId(userId), error);
+        await recordCustomerFailure(runId, new mongoose.Types.ObjectId(userId), error, lease);
         permanentErrors.push(error);
       }
     }
@@ -434,71 +582,68 @@ async function processAttempt(runId: mongoose.Types.ObjectId, deliveryDate: stri
 }
 
 async function updateRunAndRelease(
-  runId: mongoose.Types.ObjectId,
-  leaseToken: string,
+  lease: GenerationLease,
   status: "completed" | "failed_requires_admin_attention",
   errors: readonly unknown[] = [],
 ) {
   const set: Record<string, unknown> = { status };
   if (status === "completed") set.completedAt = new Date();
   else set.failureSummary = errorSummary(errors);
-  return OrderGenerationRun.findOneAndUpdate(
-    { _id: runId, leaseToken },
-    { $set: set, $unset: { leaseToken: 1, leaseUntil: 1 } },
-    { returnDocument: "after" },
-  ).lean();
+  return lease.finish(set);
 }
 
 async function executeClaimedRun(
   run: { _id: mongoose.Types.ObjectId; businessDate: string; cutoffAt: Date; attemptsInCycle: number; leaseToken?: string },
   leaseToken: string,
 ): Promise<RunOutcome> {
+  const lease = new GenerationLease(run._id, leaseToken);
   const transientErrors: unknown[] = [];
   let attemptsInCycle = run.attemptsInCycle ?? 0;
-
-  while (attemptsInCycle < MAX_ATTEMPTS_PER_CYCLE) {
-    const attemptStartedAt = new Date();
-    const incremented = await OrderGenerationRun.findOneAndUpdate(
-      { _id: run._id, status: "running", leaseToken },
-      {
-        $inc: { attemptCount: 1, attemptsInCycle: 1 },
-        $set: { lastAttemptAt: attemptStartedAt, leaseUntil: new Date(attemptStartedAt.getTime() + RUN_LEASE_MS) },
-      },
-      { returnDocument: "after" },
-    ).lean();
-    if (!incremented) {
-      const current = await OrderGenerationRun.findById(run._id).lean();
-      return { run: current, acquired: false };
-    }
-    attemptsInCycle = incremented.attemptsInCycle;
-
-    try {
-      const result = await processAttempt(run._id, run.businessDate, run.cutoffAt);
-      if (result.permanentErrors.length > 0) {
-        const failed = await updateRunAndRelease(run._id, leaseToken, "failed_requires_admin_attention", result.permanentErrors);
-        return { run: failed, acquired: true };
+  lease.start();
+  try {
+    while (attemptsInCycle < MAX_ATTEMPTS_PER_CYCLE) {
+      const incremented = await lease.incrementAttempt();
+      if (!incremented) {
+        const current = await OrderGenerationRun.findById(run._id).lean();
+        return { run: current, acquired: false };
       }
-      if (result.transientErrors.length > 0) {
-        transientErrors.push(...result.transientErrors);
+      attemptsInCycle = incremented.attemptsInCycle;
+
+      try {
+        const result = await processAttempt(run._id, run.businessDate, run.cutoffAt, lease);
+        if (result.permanentErrors.length > 0) {
+          const failed = await updateRunAndRelease(lease, "failed_requires_admin_attention", result.permanentErrors);
+          return { run: failed, acquired: true };
+        }
+        if (result.transientErrors.length > 0) {
+          transientErrors.push(...result.transientErrors);
+          if (attemptsInCycle >= MAX_ATTEMPTS_PER_CYCLE) break;
+        } else {
+          const completed = await updateRunAndRelease(lease, "completed");
+          return { run: completed, acquired: true };
+        }
+      } catch (error) {
+        if (error instanceof LeaseLostError) throw error;
+        if (!isTransientError(error)) {
+          const failed = await updateRunAndRelease(lease, "failed_requires_admin_attention", [error]);
+          return { run: failed, acquired: true };
+        }
+        transientErrors.push(error);
         if (attemptsInCycle >= MAX_ATTEMPTS_PER_CYCLE) break;
-      } else {
-        const completed = await updateRunAndRelease(run._id, leaseToken, "completed");
-        return { run: completed, acquired: true };
       }
-    } catch (error) {
-      if (!isTransientError(error)) {
-        const failed = await updateRunAndRelease(run._id, leaseToken, "failed_requires_admin_attention", [error]);
-        return { run: failed, acquired: true };
-      }
-      transientErrors.push(error);
-      if (attemptsInCycle >= MAX_ATTEMPTS_PER_CYCLE) break;
+
+      await new Promise((resolve) => setTimeout(resolve, RETRY_BACKOFF_MS[attemptsInCycle - 1]));
     }
 
-    await new Promise((resolve) => setTimeout(resolve, RETRY_BACKOFF_MS[attemptsInCycle - 1]));
+    const failed = await updateRunAndRelease(lease, "failed_requires_admin_attention", transientErrors);
+    return { run: failed, acquired: true };
+  } catch (error) {
+    if (!(error instanceof LeaseLostError)) throw error;
+    const current = await OrderGenerationRun.findById(run._id).lean();
+    return { run: current, acquired: false };
+  } finally {
+    await lease.stop();
   }
-
-  const failed = await updateRunAndRelease(run._id, leaseToken, "failed_requires_admin_attention", transientErrors);
-  return { run: failed, acquired: true };
 }
 
 export async function generateOrders(now = new Date()): Promise<RunOutcome> {

@@ -8,6 +8,7 @@ import {
   generationCutoffHasPassed, retryFailedOrderGeneration,
 } from "../src/domains/orders/order-generation.service";
 import { Product } from "../src/domains/products/product.model";
+import { getGenerationCutoffContext } from "../src/domains/settings/business-calendar.service";
 import { BusinessCutoffEvent, Settings, SettingsRevision } from "../src/domains/settings/settings.model";
 import { Subscription } from "../src/domains/subscriptions/subscription.model";
 import { User } from "../src/domains/users/user.model";
@@ -212,6 +213,60 @@ integrationDescribe("order generation integration", () => {
       .rejects.toMatchObject({ code: "ORDER_GENERATION_BACKFILL_NOT_ALLOWED", statusCode: 409 });
     expect(await OrderGenerationRun.countDocuments({ businessDate: deliveryDate })).toBe(1);
   });
+
+  it("does not persist a customer snapshot after another worker takes the expired lease", async () => {
+    const now = new Date();
+    const local = businessTimeAt(now, "Asia/Kolkata");
+    let cutoffMinutes = Number(local.time.slice(0, 2)) * 60 + Number(local.time.slice(3)) - 1;
+    if (cutoffMinutes < 0) {
+      cutoffMinutes += 24 * 60;
+    }
+    const cutoff = `${String(Math.floor(cutoffMinutes / 60)).padStart(2, "0")}:${String(cutoffMinutes % 60).padStart(2, "0")}`;
+    await Settings.updateOne({ _id: "app" }, { $set: { subscriptionCutoff: cutoff, riderLockout: "23:59" } });
+    const context = await getGenerationCutoffContext(now);
+
+    const product = await Product.create({ name: "Fenced Snapshot Milk", pricePaise: 300, quantity: 1, unit: "L", isActive: true });
+    const user = await createConsumer("Fenced Worker Consumer");
+    await Subscription.create({ userId: user._id, productId: product._id, quantity: 2, frequency: "daily", startDate: context.deliveryDate, status: "active" });
+    const wallet = await Wallet.create({ userId: user._id, balancePaise: 10 });
+    await createLedgerEntry(user._id, wallet._id, {
+      id: "fenced-worker-wallet", delta: 10, balanceAfter: 10, createdAt: new Date(context.cutoffAt.getTime() - 1),
+    });
+
+    let signalProductRead!: () => void;
+    let releaseProductRead!: () => void;
+    const productReadStarted = new Promise<void>((resolve) => { signalProductRead = resolve; });
+    const productReadGate = new Promise<void>((resolve) => { releaseProductRead = resolve; });
+    const originalFind = Product.find.bind(Product);
+    const productFind = jest.spyOn(Product, "find").mockImplementation(((...args: any[]) => {
+      signalProductRead();
+      return productReadGate.then(() => originalFind(...args));
+    }) as typeof Product.find);
+
+    const worker = backfillMissedOrderGeneration(context.deliveryDate, now);
+    try {
+      await productReadStarted;
+      const run = await OrderGenerationRun.findOne({ businessDate: context.deliveryDate }).lean();
+      expect(run?.leaseToken).toBeDefined();
+      await OrderGenerationRun.updateOne({ _id: run?._id }, { $set: { leaseUntil: new Date(Date.now() - 1) } });
+      const takeover = await OrderGenerationRun.findOneAndUpdate(
+        { _id: run?._id, status: "running", leaseUntil: { $lte: new Date() } },
+        { $set: { leaseToken: "replacement-worker-token", leaseUntil: new Date(Date.now() + 5 * 60_000) } },
+        { returnDocument: "after" },
+      ).lean();
+      expect(takeover?.leaseToken).toBe("replacement-worker-token");
+
+      releaseProductRead();
+      const result = await worker;
+      expect(result.acquired).toBe(false);
+      expect(await Order.countDocuments({ deliveryDate: context.deliveryDate })).toBe(0);
+      expect(await OrderGenerationItem.findOne({ runId: run?._id, userId: user._id, snapshotReady: true })).toBeNull();
+      expect((await OrderGenerationRun.findById(run?._id).lean())?.leaseToken).toBe("replacement-worker-token");
+    } finally {
+      releaseProductRead();
+      productFind.mockRestore();
+    }
+  }, 15_000);
 
   it("retries only unresolved customer work and preserves prior results and cutoff snapshots", async () => {
     const product = await Product.create({ name: "Retry Snapshot Milk", pricePaise: 700, quantity: 1, unit: "L", isActive: true });
