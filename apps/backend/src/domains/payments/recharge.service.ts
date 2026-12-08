@@ -9,6 +9,7 @@ import { Recharge } from "./recharge.model";
 import { RechargeReconciliation } from "./recharge-reconciliation.model";
 
 const ORDER_CREATION_LEASE_MS = 30_000;
+const ORDER_RECEIPT_LOOKUP_ATTEMPTS = 3;
 
 function isDuplicateKeyError(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === 11000;
@@ -46,12 +47,21 @@ async function ensureOrderCase(rechargeId: mongoose.Types.ObjectId, session?: mo
   }
 }
 
-async function markOrderCreationUnknown(rechargeId: mongoose.Types.ObjectId, leaseToken?: string) {
+async function markOrderCreationUnknown(
+  rechargeId: mongoose.Types.ObjectId,
+  observedLeaseToken: string | undefined,
+  observedLeaseUntil: Date,
+) {
   const session = await mongoose.startSession();
   try {
     await session.withTransaction(async () => {
       await Recharge.updateOne(
-        { _id: rechargeId, status: "order_creation_pending", ...(leaseToken ? { orderCreationLeaseToken: leaseToken } : {}) },
+        {
+          _id: rechargeId,
+          status: "order_creation_pending",
+          orderCreationLeaseUntil: observedLeaseUntil,
+          ...(observedLeaseToken ? { orderCreationLeaseToken: observedLeaseToken } : { orderCreationLeaseToken: { $exists: false } }),
+        },
         { $set: { status: "order_creation_unknown" }, $unset: { orderCreationLeaseToken: 1, orderCreationLeaseUntil: 1 } },
         { session },
       );
@@ -61,6 +71,44 @@ async function markOrderCreationUnknown(rechargeId: mongoose.Types.ObjectId, lea
   } finally {
     await session.endSession();
   }
+}
+
+async function findExactOrderAfterAmbiguousCreate(receipt: string, amountPaise: number) {
+  for (let attempt = 0; attempt < ORDER_RECEIPT_LOOKUP_ATTEMPTS; attempt += 1) {
+    try {
+      const matches = (await findRazorpayOrdersByReceipt(receipt)).filter((order) => order.receipt === receipt);
+      const exact = matches.filter((order) => order.amount === amountPaise && order.currency === "INR");
+      if (matches.length === 1 && exact.length === 1) return exact[0];
+    } catch {
+      // Provider lookup failures remain recoverable through Admin reconciliation.
+    }
+    if (attempt + 1 < ORDER_RECEIPT_LOOKUP_ATTEMPTS) {
+      await new Promise((resolve) => setTimeout(resolve, 100 * (attempt + 1)));
+    }
+  }
+  return null;
+}
+
+async function linkOrderForObservedLease(
+  rechargeId: mongoose.Types.ObjectId,
+  leaseToken: string,
+  leaseUntil: Date,
+  providerOrderId: string,
+) {
+  return Recharge.findOneAndUpdate(
+    {
+      _id: rechargeId,
+      status: "order_creation_pending",
+      orderCreationLeaseToken: leaseToken,
+      orderCreationLeaseUntil: leaseUntil,
+    },
+    { $set: { providerOrderId, status: "awaiting_payment" }, $unset: { orderCreationLeaseToken: 1, orderCreationLeaseUntil: 1 } },
+    { returnDocument: "after" },
+  ).lean();
+}
+
+function isOrderCreationPending(status: string | undefined): boolean {
+  return status === "order_creation_pending" || status === "order_creation_unknown";
 }
 
 export async function createRecharge(userId: string, input: { amountPaise: number; idempotencyKey: string }) {
@@ -73,7 +121,9 @@ export async function createRecharge(userId: string, input: { amountPaise: numbe
   const keyId = getRazorpayPublicKeyId();
   const requestHash = createHash("sha256").update(JSON.stringify({ amountPaise: input.amountPaise, currency: "INR" })).digest("hex");
 
-  let recharge = await Recharge.findOne({ userId, idempotencyKey: input.idempotencyKey }).lean();
+  let recharge = await Recharge.findOne({ userId, idempotencyKey: input.idempotencyKey })
+    .select("+orderCreationLeaseToken +orderCreationLeaseUntil")
+    .lean();
   if (!recharge) {
     const id = new mongoose.Types.ObjectId();
     try {
@@ -90,7 +140,9 @@ export async function createRecharge(userId: string, input: { amountPaise: numbe
       recharge = recharge.toObject();
     } catch (error) {
       if (!isDuplicateKeyError(error)) throw error;
-      recharge = await Recharge.findOne({ userId, idempotencyKey: input.idempotencyKey }).lean();
+      recharge = await Recharge.findOne({ userId, idempotencyKey: input.idempotencyKey })
+        .select("+orderCreationLeaseToken +orderCreationLeaseUntil")
+        .lean();
       if (!recharge) throw error;
     }
   }
@@ -103,9 +155,28 @@ export async function createRecharge(userId: string, input: { amountPaise: numbe
 
   const now = new Date();
   if (recharge.orderCreationLeaseUntil && new Date(recharge.orderCreationLeaseUntil).getTime() <= now.getTime()) {
-    await markOrderCreationUnknown(recharge._id);
+    if (recharge.orderCreationLeaseToken) {
+      const recoveredOrder = await findExactOrderAfterAmbiguousCreate(recharge.receipt, recharge.amountPaise);
+      if (recoveredOrder) {
+        const recovered = await linkOrderForObservedLease(
+          recharge._id,
+          recharge.orderCreationLeaseToken,
+          recharge.orderCreationLeaseUntil,
+          recoveredOrder.id,
+        );
+        if (recovered) return { recharge: toRechargeDto(recovered), razorpayKeyId: keyId, created: false, pending: false };
+      }
+    }
+    if (recharge.orderCreationLeaseUntil) {
+      await markOrderCreationUnknown(recharge._id, recharge.orderCreationLeaseToken, recharge.orderCreationLeaseUntil);
+    }
     const current = await Recharge.findById(recharge._id).lean();
-    return { recharge: toRechargeDto(current ?? recharge), razorpayKeyId: keyId, created: false, pending: true };
+    return {
+      recharge: toRechargeDto(current ?? recharge),
+      razorpayKeyId: keyId,
+      created: false,
+      pending: isOrderCreationPending(current?.status ?? recharge.status),
+    };
   }
   const token = randomUUID();
   const claimed = await Recharge.findOneAndUpdate(
@@ -116,7 +187,7 @@ export async function createRecharge(userId: string, input: { amountPaise: numbe
     },
     { $set: { orderCreationLeaseToken: token, orderCreationLeaseUntil: new Date(now.getTime() + ORDER_CREATION_LEASE_MS) } },
     { returnDocument: "after" },
-  ).lean();
+  ).select("+orderCreationLeaseToken +orderCreationLeaseUntil").lean();
   if (!claimed) {
     const current = await Recharge.findById(recharge._id).lean();
     return { recharge: toRechargeDto(current ?? recharge), razorpayKeyId: keyId, created: false, pending: true };
@@ -127,11 +198,7 @@ export async function createRecharge(userId: string, input: { amountPaise: numbe
     if (providerOrder.amount !== claimed.amountPaise || providerOrder.currency !== "INR" || providerOrder.receipt !== claimed.receipt) {
       throw new Error("Razorpay order did not match the persisted recharge");
     }
-    const saved = await Recharge.findOneAndUpdate(
-      { _id: claimed._id, status: "order_creation_pending", orderCreationLeaseToken: token },
-      { $set: { providerOrderId: providerOrder.id, status: "awaiting_payment" }, $unset: { orderCreationLeaseToken: 1, orderCreationLeaseUntil: 1 } },
-      { returnDocument: "after" },
-    ).lean();
+    const saved = await linkOrderForObservedLease(claimed._id, token, claimed.orderCreationLeaseUntil, providerOrder.id);
     if (!saved) {
       const latest = await Recharge.findById(claimed._id).lean();
       if (latest?.status === "order_creation_unknown") await ensureOrderCase(claimed._id);
@@ -139,9 +206,19 @@ export async function createRecharge(userId: string, input: { amountPaise: numbe
     }
     return { recharge: toRechargeDto(saved), razorpayKeyId: keyId, created: true, pending: false };
   } catch {
-    await markOrderCreationUnknown(claimed._id, token);
+    const recoveredOrder = await findExactOrderAfterAmbiguousCreate(claimed.receipt, claimed.amountPaise);
+    if (recoveredOrder) {
+      const recovered = await linkOrderForObservedLease(claimed._id, token, claimed.orderCreationLeaseUntil, recoveredOrder.id);
+      if (recovered) return { recharge: toRechargeDto(recovered), razorpayKeyId: keyId, created: true, pending: false };
+    }
+    await markOrderCreationUnknown(claimed._id, token, claimed.orderCreationLeaseUntil);
     const latest = await Recharge.findById(claimed._id).lean();
-    return { recharge: toRechargeDto(latest ?? claimed), razorpayKeyId: keyId, created: false, pending: true };
+    return {
+      recharge: toRechargeDto(latest ?? claimed),
+      razorpayKeyId: keyId,
+      created: false,
+      pending: isOrderCreationPending(latest?.status ?? claimed.status),
+    };
   }
 }
 

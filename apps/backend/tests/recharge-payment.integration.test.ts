@@ -1,5 +1,5 @@
 import mongoose from "mongoose";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { env } from "../src/config/env";
 import { User } from "../src/domains/users/user.model";
 import { Subscription } from "../src/domains/subscriptions/subscription.model";
@@ -12,8 +12,8 @@ import { Recharge } from "../src/domains/payments/recharge.model";
 import { RechargePayment } from "../src/domains/payments/recharge-payment.model";
 import { PaymentWebhookEvent } from "../src/domains/payments/payment-webhook-event.model";
 import { RechargeReconciliation } from "../src/domains/payments/recharge-reconciliation.model";
-import { createRecharge, reconcileRechargeOrder } from "../src/domains/payments/recharge.service";
-import { processRazorpayWebhook } from "../src/domains/payments/settlement.service";
+import { abandonUnknownRecharge, createRecharge, reconcileRechargeOrder } from "../src/domains/payments/recharge.service";
+import { processRazorpayWebhook, settleVerifiedCheckout } from "../src/domains/payments/settlement.service";
 
 jest.mock("../src/domains/payments/razorpay.client", () => ({
   getRazorpayPublicKeyId: jest.fn(() => "rzp_test_integration"),
@@ -173,6 +173,53 @@ integrationDescribe("Recharge payment settlement integration", () => {
     expect(results.filter(({ outcome }) => outcome === "reconciliation_required")).toHaveLength(1);
   });
 
+  it("serializes callback and webhook settlement for the same captured payment", async () => {
+    const recharge = await createPendingRecharge();
+    const callbackPayment = {
+      id: "pay_callback_webhook_race",
+      order_id: recharge.providerOrderId,
+      amount: recharge.amountPaise,
+      currency: "INR",
+      status: "captured" as const,
+      captured: true,
+      created_at: Math.floor(Date.now() / 1000),
+    };
+    const results = await Promise.all([
+      settleVerifiedCheckout({ rechargeId: String(recharge._id), userId: String(consumerId), payment: callbackPayment }),
+      processRazorpayWebhook({
+        eventId: "evt_callback_webhook_race",
+        eventType: "payment.captured",
+        payment: payment(recharge, callbackPayment.id, "captured"),
+      }),
+    ]);
+    expect(results).toHaveLength(2);
+    expect(await Recharge.findById(recharge._id).lean()).toMatchObject({ status: "settled", settledPaymentId: callbackPayment.id });
+    expect(await RechargePayment.countDocuments({ providerPaymentId: callbackPayment.id })).toBe(1);
+    expect(await WalletTransaction.countDocuments({ rechargeId: recharge._id })).toBe(1);
+  });
+
+  it("flags one payment ID presented concurrently against different recharges", async () => {
+    const firstRecharge = await createPendingRecharge(1000);
+    const secondRecharge = await createPendingRecharge(1000);
+    const results = await Promise.all([
+      processRazorpayWebhook({
+        eventId: "evt_payment_reuse_a", eventType: "payment.captured",
+        payment: payment(firstRecharge, "pay_reused_across_recharges", "captured"),
+      }),
+      processRazorpayWebhook({
+        eventId: "evt_payment_reuse_b", eventType: "payment.captured",
+        payment: payment(secondRecharge, "pay_reused_across_recharges", "captured"),
+      }),
+    ]);
+    const states = await Recharge.find({ _id: { $in: [firstRecharge._id, secondRecharge._id] } }).lean();
+    expect(states.filter(({ status }) => status === "settled")).toHaveLength(1);
+    expect(states.filter(({ status }) => status === "awaiting_payment")).toHaveLength(1);
+    expect(await RechargePayment.countDocuments({ providerPaymentId: "pay_reused_across_recharges" })).toBe(1);
+    expect(await RechargeReconciliation.countDocuments({ type: "payment_id_reused", status: "open" })).toBe(1);
+    expect(results.filter(({ outcome }) => outcome === "reconciliation_required")).toHaveLength(1);
+    expect(await WalletTransaction.countDocuments({ userId: consumerId })).toBe(1);
+  });
+
   it("keeps a late capture on an abandoned recharge out of the wallet and records reconciliation", async () => {
     const recharge = await createPendingRecharge();
     await Recharge.updateOne({ _id: recharge._id }, { $set: { status: "abandoned" } });
@@ -209,10 +256,15 @@ integrationDescribe("Recharge payment settlement integration", () => {
 
   it("allows concurrent same-key creation to claim only one Razorpay order and recovers an ambiguous timeout by receipt", async () => {
     let resolveProviderOrder: ((value: { id: string; amount: number; currency: string; receipt: string }) => void) | undefined;
-    (createRazorpayOrder as jest.Mock).mockImplementation(() => new Promise((resolve) => { resolveProviderOrder = resolve; }));
+    let markProviderOrderStarted: (() => void) | undefined;
+    const providerOrderStarted = new Promise<void>((resolve) => { markProviderOrderStarted = resolve; });
+    (createRazorpayOrder as jest.Mock).mockImplementation(() => new Promise((resolve) => {
+      resolveProviderOrder = resolve;
+      markProviderOrderStarted?.();
+    }));
     const input = { amountPaise: 500, idempotencyKey: "same-key-race" };
     const firstPromise = createRecharge(String(consumerId), input);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await providerOrderStarted;
     const second = await createRecharge(String(consumerId), input);
     expect(second.pending).toBe(true);
     expect(createRazorpayOrder).toHaveBeenCalledTimes(1);
@@ -223,17 +275,168 @@ integrationDescribe("Recharge payment settlement integration", () => {
     const first = await firstPromise;
     expect(first.recharge).toMatchObject({ status: "awaiting_payment", razorpayOrderId: "order_recovered" });
 
+    const autoRecoveryInput = { amountPaise: 600, idempotencyKey: "timeout-auto-recovery" };
+    (createRazorpayOrder as jest.Mock).mockRejectedValueOnce(new Error("ambiguous timeout"));
+    (findRazorpayOrdersByReceipt as jest.Mock).mockImplementationOnce(async (receipt: string) => ([{
+      id: "order_found_by_receipt", amount: 600, currency: "INR", receipt,
+    }]));
+    const autoRecovered = await createRecharge(String(consumerId), autoRecoveryInput);
+    expect(autoRecovered.recharge).toMatchObject({ status: "awaiting_payment", razorpayOrderId: "order_found_by_receipt" });
+
     const timeoutInput = { amountPaise: 700, idempotencyKey: "timeout-recovery" };
     (createRazorpayOrder as jest.Mock).mockRejectedValueOnce(new Error("ambiguous timeout"));
+    (findRazorpayOrdersByReceipt as jest.Mock)
+      .mockResolvedValueOnce([])
+      .mockImplementationOnce(async (receipt: string) => ([
+        { id: "wrong_amount_order", amount: 699, currency: "INR", receipt },
+      ]))
+      .mockImplementationOnce(async (receipt: string) => ([
+        { id: "duplicate_exact_a", amount: 700, currency: "INR", receipt },
+        { id: "duplicate_exact_b", amount: 700, currency: "INR", receipt },
+      ]));
     const unknown = await createRecharge(String(consumerId), timeoutInput);
     expect(unknown.pending).toBe(true);
+    expect(findRazorpayOrdersByReceipt).toHaveBeenCalledTimes(4);
     const unknownRow = await Recharge.findOne({ userId: consumerId, idempotencyKey: timeoutInput.idempotencyKey }).lean();
-    expect(unknownRow?.status).toBe("order_creation_unknown");
+    expect(unknownRow).toMatchObject({ status: "order_creation_unknown" });
+    expect(unknownRow?.providerOrderId).toBeUndefined();
     (findRazorpayOrdersByReceipt as jest.Mock).mockResolvedValueOnce([{
       id: "order_from_receipt", amount: 700, currency: "INR", receipt: unknownRow!.receipt,
     }]);
     const linked = await reconcileRechargeOrder(String(unknownRow!._id), String(adminId), "Provider lookup", "Receipt query matched exact order");
     expect(linked).toMatchObject({ status: "awaiting_payment", razorpayOrderId: "order_from_receipt" });
     expect(await RechargeReconciliation.findOne({ rechargeId: unknownRow!._id }).lean()).toMatchObject({ status: "resolved" });
+  });
+
+  it("does not let a stale expiry observation invalidate a newer order-creation lease", async () => {
+    const staleToken = "stale-lease-token";
+    const currentToken = "current-lease-token";
+    const staleExpiry = new Date(Date.now() - 5_000);
+    const currentExpiry = new Date(Date.now() + 30_000);
+    const idempotencyKey = "stale-lease-race";
+    const requestHash = createHash("sha256")
+      .update(JSON.stringify({ amountPaise: 500, currency: "INR" })).digest("hex") as string;
+    const recharge = await Recharge.create({
+      userId: consumerId,
+      amountPaise: 500,
+      currency: "INR",
+      idempotencyKey,
+      requestHash,
+      receipt: `worli_${randomUUID().replace(/-/g, "")}`.slice(0, 40),
+      status: "order_creation_pending",
+      orderCreationLeaseToken: staleToken,
+      orderCreationLeaseUntil: staleExpiry,
+    });
+
+    const originalFindOne = Recharge.findOne.bind(Recharge);
+    const findSpy = jest.spyOn(Recharge, "findOne").mockImplementation(((filter: Record<string, unknown>) => {
+      const query = originalFindOne(filter);
+      return {
+        select: (selection: string) => ({
+          lean: async () => {
+            const staleObservation = await query.select(selection).lean();
+            await Recharge.updateOne(
+              { _id: recharge._id, orderCreationLeaseToken: staleToken, orderCreationLeaseUntil: staleExpiry },
+              { $set: { orderCreationLeaseToken: currentToken, orderCreationLeaseUntil: currentExpiry } },
+            );
+            findSpy.mockRestore();
+            return staleObservation;
+          },
+        }),
+      } as ReturnType<typeof Recharge.findOne>;
+    }) as typeof Recharge.findOne);
+    try {
+      const response = await createRecharge(String(consumerId), { amountPaise: 500, idempotencyKey });
+      expect(response.pending).toBe(true);
+      expect(createRazorpayOrder).not.toHaveBeenCalled();
+    } finally {
+      findSpy.mockRestore();
+    }
+    expect(await Recharge.findById(recharge._id).select("+orderCreationLeaseToken +orderCreationLeaseUntil").lean()).toMatchObject({
+      status: "order_creation_pending",
+      orderCreationLeaseToken: currentToken,
+      orderCreationLeaseUntil: currentExpiry,
+    });
+    expect(await RechargeReconciliation.countDocuments({ rechargeId: recharge._id })).toBe(0);
+  });
+
+  it("recovers an exact provider order discovered after the creation lease expires", async () => {
+    const leaseToken = "expired-recoverable-lease";
+    const leaseUntil = new Date(Date.now() - 5_000);
+    const idempotencyKey = "expired-lease-receipt-recovery";
+    const requestHash = createHash("sha256")
+      .update(JSON.stringify({ amountPaise: 800, currency: "INR" })).digest("hex") as string;
+    const recharge = await Recharge.create({
+      userId: consumerId,
+      amountPaise: 800,
+      currency: "INR",
+      idempotencyKey,
+      requestHash,
+      receipt: `worli_${randomUUID().replace(/-/g, "")}`.slice(0, 40),
+      status: "order_creation_pending",
+      orderCreationLeaseToken: leaseToken,
+      orderCreationLeaseUntil: leaseUntil,
+    });
+    (findRazorpayOrdersByReceipt as jest.Mock).mockResolvedValueOnce([{
+      id: "order_discovered_after_expiry", amount: 800, currency: "INR", receipt: recharge.receipt,
+    }]);
+
+    const result = await createRecharge(String(consumerId), { amountPaise: 800, idempotencyKey });
+    expect(findRazorpayOrdersByReceipt).toHaveBeenCalledTimes(1);
+    expect(createRazorpayOrder).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ created: false, pending: false, recharge: {
+      status: "awaiting_payment", razorpayOrderId: "order_discovered_after_expiry",
+    } });
+    expect(await RechargeReconciliation.countDocuments({ rechargeId: recharge._id })).toBe(0);
+  });
+
+  it("does not let expired-lease receipt recovery overwrite a concurrent Admin abandonment", async () => {
+    const leaseToken = "expired-admin-race-lease";
+    const leaseUntil = new Date(Date.now() - 5_000);
+    const idempotencyKey = "expired-lease-admin-race";
+    const requestHash = createHash("sha256")
+      .update(JSON.stringify({ amountPaise: 900, currency: "INR" })).digest("hex") as string;
+    const recharge = await Recharge.create({
+      userId: consumerId,
+      amountPaise: 900,
+      currency: "INR",
+      idempotencyKey,
+      requestHash,
+      receipt: `worli_${randomUUID().replace(/-/g, "")}`.slice(0, 40),
+      status: "order_creation_pending",
+      orderCreationLeaseToken: leaseToken,
+      orderCreationLeaseUntil: leaseUntil,
+    });
+    let resolveReceiptLookup: ((orders: Array<{ id: string; amount: number; currency: string; receipt: string }>) => void) | undefined;
+    let notifyLookupStarted: (() => void) | undefined;
+    const lookupStarted = new Promise<void>((resolve) => { notifyLookupStarted = resolve; });
+    (findRazorpayOrdersByReceipt as jest.Mock).mockImplementationOnce(() => new Promise((resolve) => {
+      resolveReceiptLookup = resolve;
+      notifyLookupStarted?.();
+    }));
+
+    const recoveryRequest = createRecharge(String(consumerId), { amountPaise: 900, idempotencyKey });
+    await lookupStarted;
+    await Recharge.updateOne(
+      { _id: recharge._id, status: "order_creation_pending", orderCreationLeaseToken: leaseToken, orderCreationLeaseUntil: leaseUntil },
+      { $set: { status: "order_creation_unknown" }, $unset: { orderCreationLeaseToken: 1, orderCreationLeaseUntil: 1 } },
+    );
+    await RechargeReconciliation.create({
+      caseKey: `unknown_order:${String(recharge._id)}`,
+      rechargeId: recharge._id,
+      type: "unknown_order",
+      status: "open",
+      actions: [],
+    });
+    await abandonUnknownRecharge(String(recharge._id), String(adminId), "Order lookup unresolved", "Admin reviewed pending provider order");
+    resolveReceiptLookup?.([{
+      id: "late_order_after_admin_abandon", amount: 900, currency: "INR", receipt: recharge.receipt,
+    }]);
+
+    const result = await recoveryRequest;
+    expect(result.recharge.status).toBe("abandoned");
+    expect(result.pending).toBe(false);
+    expect(await Recharge.findById(recharge._id).lean()).toMatchObject({ status: "abandoned" });
+    expect((await Recharge.findById(recharge._id).lean())?.providerOrderId).toBeUndefined();
   });
 });
