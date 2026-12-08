@@ -69,7 +69,14 @@ integrationDescribe("delivery lifecycle integration", () => {
     }
   });
 
-  async function createOrder(balancePaise = 10_000, userId = consumer) {
+  async function createOrder(
+    balancePaise = 10_000,
+    userId = consumer,
+    pricing: { subtotalAmountPaise?: number; discountAmountPaise?: number; totalAmountPaise?: number } = {},
+  ) {
+    const subtotalAmountPaise = pricing.subtotalAmountPaise ?? 2500;
+    const discountAmountPaise = pricing.discountAmountPaise ?? 0;
+    const totalAmountPaise = pricing.totalAmountPaise ?? subtotalAmountPaise - discountAmountPaise;
     await Wallet.create({ userId, balancePaise });
     return Order.create({
       userId,
@@ -85,7 +92,10 @@ integrationDescribe("delivery lifecycle integration", () => {
         unitPricePaise: 2500,
         lineTotalPaise: 2500,
       }],
-      totalAmountPaise: 2500,
+      subtotalAmountPaise,
+      discountAmountPaise,
+      totalAmountPaise,
+      ...(discountAmountPaise > 0 ? { offerRedemptionId: new mongoose.Types.ObjectId() } : {}),
       status: "scheduled",
       assignedRiderId: rider,
       deliveryStatus: "open",
@@ -125,6 +135,49 @@ integrationDescribe("delivery lifecycle integration", () => {
     });
     await expect(submitRiderDeliveryAction(String(rider), String(order._id), deliveredInput("second-action"), receivedAt))
       .rejects.toMatchObject({ statusCode: 409, code: "DELIVERY_ACTION_CONFLICT" });
+  });
+
+  it("debits the discounted net payable exactly once", async () => {
+    const order = await createOrder(5000, consumer, {
+      subtotalAmountPaise: 2500,
+      discountAmountPaise: 1000,
+      totalAmountPaise: 1500,
+    });
+    const receivedAt = new Date("2026-12-09T01:29:00.000Z");
+    await Promise.all([
+      submitRiderDeliveryAction(String(rider), String(order._id), deliveredInput("discounted-delivery"), receivedAt),
+      submitRiderDeliveryAction(String(rider), String(order._id), deliveredInput("discounted-delivery"), receivedAt),
+    ]);
+
+    expect((await Wallet.findOne({ userId: consumer }).lean())?.balancePaise).toBe(3500);
+    expect(await WalletTransaction.countDocuments({ userId: consumer, type: "delivery_debit" })).toBe(1);
+    expect(await WalletTransaction.findOne({ userId: consumer, type: "delivery_debit" }).lean()).toMatchObject({
+      amountPaise: 1500,
+      balanceDeltaPaise: -1500,
+      balanceAfterPaise: 3500,
+    });
+  });
+
+  it("completes and audits a zero-pay delivery without creating a zero-value ledger entry", async () => {
+    const order = await createOrder(5000, consumer, {
+      subtotalAmountPaise: 2500,
+      discountAmountPaise: 2500,
+      totalAmountPaise: 0,
+    });
+    const lockout = new Date("2026-12-09T01:30:00.000Z");
+    await processDeliveryLockout(lockout);
+    const late = await submitRiderDeliveryAction(String(rider), String(order._id), deliveredInput("zero-pay-late"), new Date(lockout.getTime() + 1));
+    const approved = await reviewPendingDeliveryAction(String(order._id), String(admin), {
+      decision: "approved",
+      reason: "Zero-pay delivery evidence verified",
+    });
+
+    expect(late.action.status).toBe("pending_review");
+    expect(approved.action).toMatchObject({ status: "approved", reviewDecision: "approved", reviewReason: "Zero-pay delivery evidence verified" });
+    expect((await Order.findById(order._id).lean())?.deliveryStatus).toBe("delivered");
+    expect((await Wallet.findOne({ userId: consumer }).lean())?.balancePaise).toBe(5000);
+    expect(await WalletTransaction.countDocuments({ userId: consumer })).toBe(0);
+    expect(await DeliveryAction.countDocuments({ orderId: order._id })).toBe(2);
   });
 
   it("records Not Delivered without charging the wallet", async () => {
