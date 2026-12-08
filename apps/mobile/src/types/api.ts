@@ -6,4 +6,5 @@ export type {
   ApiErrorResponse,
   ApiSuccessResponse,
   UserRole,
+  WalletTransactionType,
 } from "@worli-dairy/shared";

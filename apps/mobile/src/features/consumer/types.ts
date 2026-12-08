@@ -1,3 +1,5 @@
+import type { WalletTransactionType } from '@/types/api';
+
 export type Product = {
   _id: string;
   name: string;
@@ -34,14 +36,13 @@ export type Subscription = {
   createdAt: string;
   updatedAt: string;
 };
-
 export type Wallet = { balancePaise: number };
 
 export type WalletTransaction = {
   _id: string;
   userId: string;
   walletId: string;
-  type: 'admin_credit' | 'admin_debit';
+  type: WalletTransactionType;
   amountPaise: number;
   balanceDeltaPaise: number;
   balanceAfterPaise: number;

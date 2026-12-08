@@ -1,5 +1,5 @@
 import type { UserRole } from '@/types/api';
-import { apiRequest } from '@/services/api-client';
+import { ApiClientError, apiRequest } from '@/services/api-client';
 
 export type CurrentUser = {
   id: string;
@@ -7,6 +7,10 @@ export type CurrentUser = {
   phone: string;
   role: UserRole;
 };
+
+export function isUnauthorizedError(error: unknown): error is ApiClientError {
+  return error instanceof ApiClientError && error.status === 401;
+}
 
 export async function requestOtp(phone: string): Promise<string> {
   const response = await apiRequest<{ message: string }>('/auth/request-otp', {
