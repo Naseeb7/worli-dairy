@@ -13,6 +13,13 @@ const userSchema = new mongoose.Schema({
   assignedRouteId: { type: mongoose.Schema.Types.ObjectId, ref: "RiderRoute" },
   routeStopOrder: { type: Number, min: 1, validate: Number.isSafeInteger },
 }, { timestamps: true });
-userSchema.index({ assignedRouteId: 1, routeStopOrder: 1 });
+userSchema.index(
+  { assignedRouteId: 1, routeStopOrder: 1 },
+  {
+    name: "uniq_assigned_route_stop_position",
+    unique: true,
+    partialFilterExpression: { assignedRouteId: { $exists: true }, routeStopOrder: { $exists: true } },
+  },
+);
 export type UserRecord = InferSchemaType<typeof userSchema>;
 export const User = mongoose.models.User || mongoose.model("User", userSchema);

@@ -39,6 +39,14 @@ orderSchema.index({ deliveryDate: 1, status: 1 });
 orderSchema.index({ deliveryDate: 1, assignedRiderId: 1, deliveryStatus: 1 });
 orderSchema.index({ deliveryDate: 1, assignedRiderId: 1, status: 1, routeName: 1, routeStopOrder: 1 });
 orderSchema.index({ assignedRouteId: 1, deliveryDate: 1, status: 1, deliveryStatus: 1 });
+orderSchema.index(
+  { assignedRouteId: 1, deliveryDate: 1, routeStopOrder: 1 },
+  {
+    name: "uniq_route_delivery_stop_position",
+    unique: true,
+    partialFilterExpression: { assignedRouteId: { $exists: true }, routeStopOrder: { $exists: true }, status: "scheduled" },
+  },
+);
 orderSchema.index({ generationRunId: 1 });
 
 export type OrderRecord = InferSchemaType<typeof orderSchema>;

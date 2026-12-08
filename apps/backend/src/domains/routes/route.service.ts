@@ -245,43 +245,65 @@ export async function replaceRouteStops(
     return await session.withTransaction(async () => {
       const route = await requireRoute(routeId, session);
       await requireActiveRider(String(route.riderId), session);
-      const currentCustomers = await User.find({ assignedRouteId: route._id, role: "consumer" }).session(session).lean();
       const requestedCustomers = await User.find({ _id: { $in: uniqueIds }, role: "consumer" }).session(session).lean();
       if (requestedCustomers.length !== uniqueIds.length) throw new AppError(404, API_ERROR_CODES.NOT_FOUND, "One or more consumers were not found");
       const requestedById = new Map(requestedCustomers.map((user) => [String(user._id), user]));
-      const currentById = new Map(currentCustomers.map((user) => [String(user._id), user]));
-      const affected = new Map<string, any>([...currentById, ...requestedById]);
       const routeIds = new Set<unknown>([route._id]);
-      for (const customer of affected.values()) if (customer.assignedRouteId) routeIds.add(customer.assignedRouteId);
-      const changes = uniqueIds.some((id, index) => {
-        const customer = requestedById.get(id)!;
-        return String(customer.assignedRouteId ?? "") !== String(route._id)
-          || String(customer.assignedRiderId ?? "") !== String(route.riderId)
-          || customer.routeStopOrder !== index + 1;
-      }) || currentCustomers.some((customer) => !requestedById.has(String(customer._id)));
+      for (const customer of requestedCustomers) if (customer.assignedRouteId) routeIds.add(customer.assignedRouteId);
+      const routeObjectIds = [...routeIds].map((id) => new mongoose.Types.ObjectId(String(id)));
+      const affectedCustomers = await User.find({
+        role: "consumer",
+        $or: [{ assignedRouteId: { $in: routeObjectIds } }, { _id: { $in: uniqueIds } }],
+      }).session(session).lean();
+      const affected = new Map(affectedCustomers.map((customer) => [String(customer._id), customer]));
+      const requestedSet = new Set(uniqueIds);
+      const orderedByRoute = new Map<string, string[]>();
+      for (const customer of affectedCustomers
+        .filter((item) => item.assignedRouteId)
+        .sort((a, b) => (a.routeStopOrder ?? Number.MAX_SAFE_INTEGER) - (b.routeStopOrder ?? Number.MAX_SAFE_INTEGER)
+          || a.name.localeCompare(b.name) || String(a._id).localeCompare(String(b._id)))) {
+        const assignedRouteId = String(customer.assignedRouteId);
+        const list = orderedByRoute.get(assignedRouteId) ?? [];
+        if (assignedRouteId !== String(route._id) && requestedSet.has(String(customer._id))) continue;
+        list.push(String(customer._id));
+        orderedByRoute.set(assignedRouteId, list);
+      }
+      orderedByRoute.set(String(route._id), uniqueIds);
+      const nextByCustomer = new Map<string, Assignment>();
+      for (const [assignedRouteId, ids] of orderedByRoute) {
+        const assignedRoute = assignedRouteId === String(route._id)
+          ? route
+          : await RiderRoute.findById(assignedRouteId).session(session).lean();
+        if (!assignedRoute) throw new AppError(409, API_ERROR_CODES.ROUTE_ASSIGNMENT_CONFLICT, "An assigned route no longer exists");
+        ids.forEach((id, index) => nextByCustomer.set(id, {
+          riderId: assignedRoute.riderId,
+          routeId: assignedRoute._id,
+          stopOrder: index + 1,
+        }));
+      }
+      const changes = affectedCustomers.some((customer) => {
+        const id = String(customer._id);
+        return JSON.stringify(assignmentDto(assignmentOf(customer)))
+          !== JSON.stringify(assignmentDto(nextByCustomer.get(id) ?? {}));
+      });
       if (changes) {
-        await lockRoutes([...routeIds], session);
-        await assertStartedConfirmation([...routeIds], lastBusinessDate, confirmStartedRoute, reason, session);
+        await lockRoutes(routeObjectIds, session);
+        await assertStartedConfirmation(routeObjectIds, lastBusinessDate, confirmStartedRoute, reason, session);
+        await User.updateMany({ assignedRouteId: { $in: routeObjectIds }, role: "consumer" }, { $unset: { routeStopOrder: 1 } }, { session });
       }
 
       for (const customer of affected.values()) {
         const customerId = String(customer._id);
-        const index = uniqueIds.indexOf(customerId);
-        const next: Assignment = index < 0
-          ? {}
-          : { riderId: route.riderId, routeId: route._id, stopOrder: index + 1 };
+        const next = nextByCustomer.get(customerId) ?? {};
         const previous = assignmentOf(customer);
-        if (JSON.stringify(assignmentDto(previous)) === JSON.stringify(assignmentDto(next))) continue;
-        if (index < 0) {
-          await User.updateOne({ _id: customer._id }, { $unset: { assignedRiderId: 1, assignedRouteId: 1, routeStopOrder: 1 } }, { session });
-        } else {
-          await User.updateOne({ _id: customer._id, role: "consumer" }, { $set: {
-            assignedRiderId: route.riderId,
-            assignedRouteId: route._id,
-            routeStopOrder: index + 1,
-          } }, { session });
-        }
-        await createAudit("customer_assignment", customer._id, undefined, previous, next, adminId, reason, session);
+        const changed = JSON.stringify(assignmentDto(previous)) !== JSON.stringify(assignmentDto(next));
+        if (!changed && !changes) continue;
+        await User.updateOne({ _id: customer._id, role: "consumer" }, next.routeId ? { $set: {
+          assignedRiderId: next.riderId,
+          assignedRouteId: next.routeId,
+          routeStopOrder: next.stopOrder,
+        } } : { $unset: { assignedRiderId: 1, assignedRouteId: 1, routeStopOrder: 1 } }, { session });
+        if (changed) await createAudit("customer_assignment", customer._id, undefined, previous, next, adminId, reason, session);
       }
       return { routeId: String(route._id), customerIds: uniqueIds, updated: changes };
     });
@@ -394,18 +416,82 @@ export async function reassignOpenOrder(
       const previous: Assignment = { riderId: order.assignedRiderId, routeId: order.assignedRouteId, stopOrder: order.routeStopOrder };
       let next: Assignment = {};
       let routeName: string | undefined;
+      let destinationRouteId: mongoose.Types.ObjectId | undefined;
+      let destinationRiderId: unknown;
       if (routeId) {
         const route = await requireRoute(routeId, session);
         await requireActiveRider(String(route.riderId), session);
-        const customer = await User.findOne({ _id: order.userId, role: "consumer", assignedRouteId: route._id }).session(session).lean();
-        if (!customer && requestedStopOrder === undefined) {
-          throw new AppError(409, API_ERROR_CODES.ROUTE_ASSIGNMENT_CONFLICT, "Specify a stop order when assigning this order outside the customer's current route");
-        }
-        next = { riderId: route.riderId, routeId: route._id, stopOrder: requestedStopOrder ?? customer?.routeStopOrder };
+        destinationRouteId = route._id;
+        destinationRiderId = route.riderId;
         routeName = route.name;
       }
-      await lockRoutes([previous.routeId, next.routeId], session);
-      await assertStartedConfirmation([previous.routeId, next.routeId], order.deliveryDate, confirmStartedRoute, reason, session);
+      await lockRoutes([previous.routeId, destinationRouteId], session);
+      await assertStartedConfirmation([previous.routeId, destinationRouteId], order.deliveryDate, confirmStartedRoute, reason, session);
+
+      const positionUpdates: Array<{
+        _id: mongoose.Types.ObjectId;
+        customerId: mongoose.Types.ObjectId;
+        riderId: unknown;
+        routeId: mongoose.Types.ObjectId;
+        previousStopOrder: number;
+        stopOrder: number;
+      }> = [];
+      if (destinationRouteId) {
+        const destinationOrders = await Order.find({
+          assignedRouteId: destinationRouteId,
+          deliveryDate: order.deliveryDate,
+          status: "scheduled",
+        }).session(session).lean();
+        const ordered = destinationOrders
+          .filter((candidate) => String(candidate._id) !== String(order._id))
+          .sort((a, b) => (a.routeStopOrder ?? Number.MAX_SAFE_INTEGER) - (b.routeStopOrder ?? Number.MAX_SAFE_INTEGER)
+            || String(a.userId).localeCompare(String(b.userId)) || String(a._id).localeCompare(String(b._id)));
+        const mappedCustomer = await User.findOne({ _id: order.userId, role: "consumer", assignedRouteId: destinationRouteId })
+          .session(session).lean();
+        const sameRoute = String(previous.routeId ?? "") === String(destinationRouteId);
+        const routeStopCount = await User.countDocuments({ assignedRouteId: destinationRouteId, role: "consumer" }).session(session);
+        const highestOrderPosition = Math.max(0, ...destinationOrders.map((candidate) => candidate.routeStopOrder ?? 0));
+        const defaultPosition = sameRoute ? previous.stopOrder : mappedCustomer?.routeStopOrder;
+        const insertionPosition = requestedStopOrder ?? defaultPosition ?? Math.max(routeStopCount, highestOrderPosition) + 1;
+        if (!Number.isInteger(insertionPosition) || insertionPosition < 1
+          || insertionPosition > Math.max(routeStopCount + 1, highestOrderPosition + 1)) {
+          throw new AppError(400, API_ERROR_CODES.VALIDATION_ERROR, "Stop order must be an insertion position within the destination route");
+        }
+        const previousPosition = previous.stopOrder;
+        for (const candidate of ordered) {
+          if (candidate.routeStopOrder === undefined) continue;
+          let nextPosition = candidate.routeStopOrder;
+          if (sameRoute && previousPosition !== undefined) {
+            if (insertionPosition < previousPosition && candidate.routeStopOrder >= insertionPosition && candidate.routeStopOrder < previousPosition) {
+              nextPosition += 1;
+            } else if (insertionPosition > previousPosition && candidate.routeStopOrder > previousPosition && candidate.routeStopOrder <= insertionPosition) {
+              nextPosition -= 1;
+            }
+          } else if (candidate.routeStopOrder >= insertionPosition) {
+            nextPosition += 1;
+          }
+          if (candidate.deliveryStatus !== "open" && candidate.routeStopOrder !== nextPosition) {
+            throw new AppError(409, API_ERROR_CODES.ORDER_NOT_REASSIGNABLE, "Reordering would change a completed or closed stop");
+          }
+          if (candidate.routeStopOrder !== nextPosition) {
+            positionUpdates.push({
+              _id: candidate._id,
+              customerId: candidate.userId,
+              riderId: candidate.assignedRiderId,
+              routeId: candidate.assignedRouteId!,
+              previousStopOrder: candidate.routeStopOrder,
+              stopOrder: nextPosition,
+            });
+          }
+        }
+        next = { riderId: destinationRiderId, routeId: destinationRouteId, stopOrder: insertionPosition };
+      }
+      if (destinationRouteId) {
+        if (positionUpdates.length > 0) {
+          await Order.updateMany({ _id: { $in: positionUpdates.map((item) => item._id) } }, { $unset: { routeStopOrder: 1 } }, { session });
+        }
+        await Order.updateOne({ _id: order._id }, { $unset: { routeStopOrder: 1 } }, { session });
+      }
       const updated = await Order.findOneAndUpdate(
         { _id: order._id, status: "scheduled", deliveryStatus: "open" },
         { $set: {
@@ -420,6 +506,21 @@ export async function reassignOpenOrder(
         { returnDocument: "after", session, runValidators: true },
       ).lean();
       if (!updated) throw new AppError(409, API_ERROR_CODES.ROUTE_ASSIGNMENT_CONFLICT, "Order assignment changed before it could be saved");
+      if (positionUpdates.length > 0) {
+        for (const item of positionUpdates) await Order.updateOne({ _id: item._id }, { $set: { routeStopOrder: item.stopOrder } }, { session });
+        for (const item of positionUpdates) {
+          await createAudit(
+            "order_reassignment",
+            item.customerId,
+            item._id,
+            { riderId: item.riderId, routeId: item.routeId, stopOrder: item.previousStopOrder },
+            { riderId: item.riderId, routeId: item.routeId, stopOrder: item.stopOrder },
+            adminId,
+            reason,
+            session,
+          );
+        }
+      }
       await createAudit("order_reassignment", order.userId, order._id, previous, next, adminId, reason, session);
       return {
         orderId: String(order._id),
