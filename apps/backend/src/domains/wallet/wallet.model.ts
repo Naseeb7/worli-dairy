@@ -1,5 +1,6 @@
 import mongoose, { type InferSchemaType } from "mongoose";
 import { WALLET_TRANSACTION_TYPES } from "@worli-dairy/shared";
+import { MAX_AUDIT_REASON_LENGTH } from "../../utils/validation-limits";
 
 const walletSchema = new mongoose.Schema({
   userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, unique: true },
@@ -15,7 +16,7 @@ const walletTransactionSchema = new mongoose.Schema({
   amountPaise: { type: Number, required: true, min: 1, validate: Number.isSafeInteger },
   balanceDeltaPaise: { type: Number, required: true, validate: Number.isSafeInteger },
   balanceAfterPaise: { type: Number, required: true, validate: Number.isSafeInteger },
-  reason: { type: String, required: true, trim: true },
+  reason: { type: String, required: true, trim: true, maxlength: MAX_AUDIT_REASON_LENGTH },
   idempotencyKey: { type: String, required: true, trim: true },
 }, { timestamps: true, versionKey: false });
 

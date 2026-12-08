@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import mongoose from "mongoose";
-import { API_ERROR_CODES } from "@worli-dairy/shared";
+import {
+  API_ERROR_CODES,
+  type OrderGenerationItemOutcome,
+  type OrderGenerationSkipReason,
+} from "@worli-dairy/shared";
 import { AppError } from "../../middleware/error-handler";
 import { addBusinessDays, businessTimeAt, instantAtBusinessTime } from "../../utils/business-time";
 import { Product } from "../products/product.model";
@@ -37,8 +41,8 @@ type ClaimedGenerationRun = {
 type SubscriptionResult = {
   subscriptionId: mongoose.Types.ObjectId;
   productId?: mongoose.Types.ObjectId;
-  outcome: "included" | "skipped" | "failed";
-  reason?: string;
+  outcome: OrderGenerationItemOutcome;
+  reason?: OrderGenerationSkipReason;
   productSnapshot?: {
     subscriptionId: mongoose.Types.ObjectId;
     productId: mongoose.Types.ObjectId;

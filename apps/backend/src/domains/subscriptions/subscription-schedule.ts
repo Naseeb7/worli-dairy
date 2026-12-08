@@ -1,4 +1,5 @@
 import { subscriptionFrequencies, type SubscriptionRecord } from "./subscription.model";
+import type { OrderGenerationSkipReason } from "@worli-dairy/shared";
 
 export type SubscriptionPendingChange = {
   effectiveDate: string;
@@ -22,14 +23,7 @@ export type SubscriptionConfiguration = {
   weekdays?: number[] | null;
 };
 
-export type SubscriptionSkipReason =
-  | "subscription_inactive"
-  | "product_unavailable"
-  | "not_started"
-  | "cancelled"
-  | "not_scheduled"
-  | "paused"
-  | "skipped_date";
+export type SubscriptionSkipReason = Exclude<OrderGenerationSkipReason, "wallet_ineligible">;
 
 export type SubscriptionDateResolution = {
   configuration: SubscriptionConfiguration;

@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import { API_ERROR_CODES } from "@worli-dairy/shared";
 import { AppError } from "../../middleware/error-handler";
+import type { OrderContract } from "@worli-dairy/shared";
 import { Order } from "./order.model";
 import { OrderGenerationItem, OrderGenerationRun } from "./order-generation.model";
 
@@ -14,7 +15,7 @@ export async function getOrderGenerationRun(runId: string) {
   return { run, items };
 }
 
-export async function listOrdersForDate(deliveryDate: string) {
+export async function listOrdersForDate(deliveryDate: string): Promise<OrderContract[]> {
   const orders = await Order.find({ deliveryDate }).sort({ userId: 1 }).lean();
   return orders.map((order) => ({
     id: String(order._id),
@@ -34,16 +35,17 @@ export async function listOrdersForDate(deliveryDate: string) {
     status: order.status,
     ...(order.cancelledAt ? { cancelledAt: order.cancelledAt.toISOString() } : {}),
     ...(order.cancelledBy ? { cancelledBy: String(order.cancelledBy) } : {}),
+    ...(order.cancellationReason ? { cancellationReason: order.cancellationReason } : {}),
   }));
 }
 
-export async function cancelScheduledOrder(orderId: string, adminId: string) {
+export async function cancelScheduledOrder(orderId: string, adminId: string, reason: string) {
   if (!mongoose.isValidObjectId(orderId)) {
     throw new AppError(404, API_ERROR_CODES.ORDER_NOT_FOUND, "Order not found");
   }
   const order = await Order.findOneAndUpdate(
     { _id: orderId, status: "scheduled" },
-    { $set: { status: "cancelled", cancelledAt: new Date(), cancelledBy: adminId } },
+    { $set: { status: "cancelled", cancelledAt: new Date(), cancelledBy: adminId, cancellationReason: reason.trim() } },
     { returnDocument: "after", runValidators: true },
   ).lean();
   if (order) return order;

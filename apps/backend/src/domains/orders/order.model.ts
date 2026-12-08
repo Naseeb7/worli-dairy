@@ -1,5 +1,6 @@
 import mongoose, { type InferSchemaType } from "mongoose";
 import { ORDER_STATUSES } from "@worli-dairy/shared";
+import { MAX_AUDIT_REASON_LENGTH } from "../../utils/validation-limits";
 
 export const orderLineSchema = new mongoose.Schema({
   subscriptionId: { type: mongoose.Schema.Types.ObjectId, ref: "Subscription", required: true },
@@ -22,6 +23,7 @@ const orderSchema = new mongoose.Schema({
   status: { type: String, enum: [...ORDER_STATUSES], default: "scheduled", required: true },
   cancelledAt: { type: Date },
   cancelledBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+  cancellationReason: { type: String, trim: true, maxlength: MAX_AUDIT_REASON_LENGTH },
 }, { timestamps: true });
 
 orderSchema.index({ userId: 1, deliveryDate: 1 }, { unique: true });

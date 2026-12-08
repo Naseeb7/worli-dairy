@@ -1,5 +1,10 @@
 import mongoose, { type InferSchemaType } from "mongoose";
-import { ORDER_GENERATION_RUN_STATUSES } from "@worli-dairy/shared";
+import {
+  ORDER_GENERATION_ITEM_OUTCOMES,
+  ORDER_GENERATION_ITEM_STATUSES,
+  ORDER_GENERATION_RUN_STATUSES,
+  ORDER_GENERATION_SKIP_REASONS,
+} from "@worli-dairy/shared";
 import { orderLineSchema } from "./order.model";
 
 const generationRunSchema = new mongoose.Schema({
@@ -28,15 +33,15 @@ generationRunSchema.index({ status: 1, leaseUntil: 1 });
 const subscriptionResultSchema = new mongoose.Schema({
   subscriptionId: { type: mongoose.Schema.Types.ObjectId, ref: "Subscription", required: true },
   productId: { type: mongoose.Schema.Types.ObjectId, ref: "Product" },
-  outcome: { type: String, enum: ["included", "skipped", "failed"], required: true },
-  reason: { type: String },
+  outcome: { type: String, enum: [...ORDER_GENERATION_ITEM_OUTCOMES], required: true },
+  reason: { type: String, enum: [...ORDER_GENERATION_SKIP_REASONS] },
   productSnapshot: { type: orderLineSchema },
 }, { _id: false });
 
 const generationItemSchema = new mongoose.Schema({
   runId: { type: mongoose.Schema.Types.ObjectId, ref: "OrderGenerationRun", required: true },
   userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
-  status: { type: String, enum: ["pending", "completed", "failed"], required: true, default: "pending" },
+  status: { type: String, enum: [...ORDER_GENERATION_ITEM_STATUSES], required: true, default: "pending" },
   snapshotReady: { type: Boolean, required: true, default: false },
   walletBalancePaiseAtCutoff: { type: Number, validate: Number.isSafeInteger },
   walletEligibleAtCutoff: { type: Boolean },

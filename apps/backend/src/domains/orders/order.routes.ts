@@ -6,6 +6,7 @@ import { authenticateOrderGenerationTrigger } from "../../middleware/authenticat
 import { AppError } from "../../middleware/error-handler";
 import { getValidated, validateRequest } from "../../middleware/validate-request";
 import { sendSuccess } from "../../utils/api-response";
+import { MAX_AUDIT_REASON_LENGTH } from "../../utils/validation-limits";
 import { backfillMissedOrderGeneration, generateOrders, retryFailedOrderGeneration } from "./order-generation.service";
 import { cancelScheduledOrder, getOrderGenerationRun, listOrdersForDate } from "./order-operations.service";
 
@@ -18,7 +19,10 @@ const businessDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => {
 });
 const runParams = z.object({ params: z.object({ runId: objectId }) });
 const backfillBody = z.object({ body: z.object({ deliveryDate: businessDate }) });
-const orderParams = z.object({ params: z.object({ orderId: objectId }) });
+const cancelOrderInput = z.object({
+  params: z.object({ orderId: objectId }),
+  body: z.object({ reason: z.string().trim().min(1).max(MAX_AUDIT_REASON_LENGTH) }),
+});
 const ordersQuery = z.object({ query: z.object({ deliveryDate: businessDate }) });
 
 function publicGenerationResult(result: Awaited<ReturnType<typeof generateOrders>>) {
@@ -55,10 +59,10 @@ adminRouter.get("/orders", validateRequest(ordersQuery), async (req, res) => {
   const { query } = getValidated<z.infer<typeof ordersQuery>>(req);
   sendSuccess(res, { orders: await listOrdersForDate(query.deliveryDate) });
 });
-adminRouter.post("/orders/:orderId/cancel", validateRequest(orderParams), async (req, res) => {
-  const { params } = getValidated<z.infer<typeof orderParams>>(req);
+adminRouter.post("/orders/:orderId/cancel", validateRequest(cancelOrderInput), async (req, res) => {
+  const { params, body } = getValidated<z.infer<typeof cancelOrderInput>>(req);
   if (!req.user) throw new AppError(401, API_ERROR_CODES.UNAUTHENTICATED, "Authentication is required");
-  sendSuccess(res, await cancelScheduledOrder(params.orderId, req.user.id));
+  sendSuccess(res, await cancelScheduledOrder(params.orderId, req.user.id, body.reason));
 });
 
 export const schedulerOrderRoutes = schedulerRouter;

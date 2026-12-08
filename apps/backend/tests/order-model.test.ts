@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import { Order } from "../src/domains/orders/order.model";
 import { OrderGenerationItem, OrderGenerationRun } from "../src/domains/orders/order-generation.model";
+import { MAX_AUDIT_REASON_LENGTH } from "../src/utils/validation-limits";
 
 const objectId = () => new mongoose.Types.ObjectId();
 
@@ -26,6 +27,28 @@ describe("Order persistence models", () => {
     await expect(order.validate()).resolves.toBeUndefined();
     expect(order.status).toBe("scheduled");
     expect(order.items[0]).toMatchObject({ productName: "Whole Milk", unitPricePaise: 6800, lineTotalPaise: 13600 });
+  });
+
+  it("preserves a trimmed Admin cancellation reason on the order", async () => {
+    const order = new Order({
+      userId: objectId(),
+      deliveryDate: "2026-12-09",
+      generationRunId: objectId(),
+      items: [{
+        subscriptionId: objectId(), productId: objectId(), productName: "Milk", productQuantity: 1,
+        productUnit: "L", subscriptionQuantity: 1, unitPricePaise: 100, lineTotalPaise: 100,
+      }],
+      totalAmountPaise: 100,
+      status: "cancelled",
+      cancelledAt: new Date(),
+      cancelledBy: objectId(),
+      cancellationReason: "  Customer request  ",
+    });
+
+    await expect(order.validate()).resolves.toBeUndefined();
+    expect(order.cancellationReason).toBe("Customer request");
+    const invalid = new Order({ ...order.toObject(), cancellationReason: "r".repeat(MAX_AUDIT_REASON_LENGTH + 1) });
+    await expect(invalid.validate()).rejects.toThrow();
   });
 
   it("rejects empty orders, invalid business dates, and unsafe monetary values", async () => {
