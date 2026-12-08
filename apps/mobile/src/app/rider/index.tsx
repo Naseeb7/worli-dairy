@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { Link } from 'expo-router';
 
-import type { DeliveryStopContract, RiderProductLoadContract, RiderRouteStartContract } from '@worli-dairy/shared';
+import type { DeliveryStopContract, RiderProductLoadContract } from '@worli-dairy/shared';
 import { ActionButton } from '@/components/ui/action-button';
 import { AppScreen } from '@/components/ui/app-screen';
 import { Text } from '@/components/ui/text';
@@ -17,7 +17,6 @@ export default function RiderHome() {
   const { accessToken, signOut } = useSession();
   const [stops, setStops] = useState<DeliveryStopContract[]>([]);
   const [load, setLoad] = useState<RiderProductLoadContract[]>([]);
-  const [routeStarts, setRouteStarts] = useState<Record<string, RiderRouteStartContract>>({});
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -52,8 +51,7 @@ export default function RiderHome() {
     setActionMessage(null);
     try {
       const result = await startAssignedRoute(accessToken, routeId);
-      setRouteStarts((current) => ({ ...current, [routeId]: result }));
-      setActionMessage(`Route started at ${new Date(result.startedAt).toLocaleTimeString()}.`);
+      setActionMessage(`The server confirmed route start at ${new Date(result.startedAt).toLocaleTimeString()}.`);
     } catch (cause) {
       if (isUnauthorizedError(cause)) signOut();
       setActionMessage(cause instanceof Error ? cause.message : 'Could not start the route.');
@@ -86,13 +84,12 @@ export default function RiderHome() {
           </View>
           <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
             <Text variant="heading">Assigned routes</Text>
+            <Text variant="caption" style={{ color: theme.textSecondary }}>The API has no route-start status lookup after an app restart. Repeating start uses the same backend route-start workflow.</Text>
             {routes.size === 0 ? <Text style={{ color: theme.textSecondary }}>No route assignment was returned for today. The current API requires an assigned route ID to start a route, so an empty route cannot be started here.</Text> : null}
             {[...routes.entries()].map(([routeId, route]) => (
               <View key={routeId} style={styles.route}>
                 <View style={styles.grow}><Text>{route.name}</Text><Text variant="caption" style={{ color: theme.textSecondary }}>{route.remaining} open stops</Text></View>
-                {routeStarts[routeId]
-                  ? <Text style={{ color: theme.primary }}>Started {new Date(routeStarts[routeId].startedAt).toLocaleTimeString()}</Text>
-                  : <ActionButton title={startingRoute === routeId ? 'Starting…' : 'Start route'} disabled={startingRoute !== null} onPress={() => void startRoute(routeId)} />}
+                <ActionButton title={startingRoute === routeId ? 'Starting…' : 'Start route'} disabled={startingRoute !== null} onPress={() => void startRoute(routeId)} />
               </View>
             ))}
             {actionMessage ? <Text style={{ color: theme.textSecondary }}>{actionMessage}</Text> : null}
