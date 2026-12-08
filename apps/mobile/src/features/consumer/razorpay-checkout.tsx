@@ -1,4 +1,7 @@
+import { useRef } from 'react';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
+
+import { isAllowedRazorpayNavigation } from './recharge-workflows.mjs';
 
 export type RazorpayCheckoutResult = {
   razorpay_order_id: string;
@@ -21,6 +24,7 @@ export function RazorpayCheckout({
   onDismiss: () => void;
   onFailure: (description?: string) => void;
 }) {
+  const webViewRef = useRef<WebView<{}> | null>(null);
   const amount = JSON.stringify(amountPaise);
   const key = JSON.stringify(keyId);
   const order = JSON.stringify(orderId);
@@ -60,7 +64,38 @@ export function RazorpayCheckout({
     }
   }
 
-  return <WebView source={{ html }} javaScriptEnabled originWhitelist={['*']} onMessage={handleMessage} />;
+  function handleNavigation(request: { url: string }) {
+    if (isAllowedRazorpayNavigation(request.url)) return true;
+    onFailure('Blocked unexpected navigation from Razorpay checkout.');
+    return false;
+  }
+
+  function handleNewWindow(event: { nativeEvent: { targetUrl: string } }) {
+    const targetUrl = event.nativeEvent.targetUrl;
+    if (!isAllowedRazorpayNavigation(targetUrl)) {
+      onFailure('Blocked an unexpected new window from Razorpay checkout.');
+      return;
+    }
+    webViewRef.current?.injectJavaScript(`window.location.assign(${JSON.stringify(targetUrl)}); true;`);
+  }
+
+  return (
+    <WebView<{}>
+      source={{ html }}
+      javaScriptEnabled
+      ref={webViewRef}
+      // The package opens URLs outside originWhitelist with Linking; these patterns route common
+      // checkout navigation through the strict host/scheme check below instead of opening externally.
+      originWhitelist={[
+        'about:blank', 'http://*', 'https://*', 'upi://*', 'intent://*',
+        'tel:*', 'mailto:*', 'sms:*', 'file://*', 'content://*', 'market://*',
+        'data:*', 'blob:*', 'javascript:*',
+      ]}
+      onShouldStartLoadWithRequest={handleNavigation}
+      onOpenWindow={handleNewWindow}
+      onMessage={handleMessage}
+    />
+  );
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

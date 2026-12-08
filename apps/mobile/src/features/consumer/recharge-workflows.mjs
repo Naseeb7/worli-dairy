@@ -39,3 +39,42 @@ export function classifyRechargeVerification(result, recharge) {
 export function isDefinitiveRechargeValidationError(status) {
   return status === 400 || status === 422;
 }
+
+export function createRechargeSessionGuard(sessionKey) {
+  let active = true;
+  return {
+    isActive(candidateKey) {
+      return active && candidateKey === sessionKey;
+    },
+    dispose() {
+      active = false;
+    },
+  };
+}
+
+export function createCheckoutDisposalGuard() {
+  let disposed = false;
+  return {
+    isDisposed() {
+      return disposed;
+    },
+    dispose() {
+      disposed = true;
+    },
+  };
+}
+
+const RAZORPAY_CHECKOUT_ORIGINS = new Set([
+  'https://checkout.razorpay.com',
+  'https://api.razorpay.com',
+]);
+
+export function isAllowedRazorpayNavigation(value) {
+  try {
+    const target = new URL(value);
+    if (target.href === 'about:blank') return true;
+    return target.protocol === 'https:' && RAZORPAY_CHECKOUT_ORIGINS.has(target.origin);
+  } catch {
+    return false;
+  }
+}

@@ -5,13 +5,68 @@ import ts from 'typescript';
 
 import {
   classifyRechargeVerification,
+  createCheckoutDisposalGuard,
   createRechargeIdempotencyKey,
+  createRechargeSessionGuard,
   describeRechargeStatus,
   getRechargeCreateAttempt,
   isDefinitiveRechargeValidationError,
+  isAllowedRazorpayNavigation,
   isRechargeSettled,
   parseRechargeAmountToPaise,
 } from './recharge-workflows.mjs';
+
+test('a disposed consumer session cannot update a later consumer session view', async () => {
+  const first = createRechargeSessionGuard('consumer-a:token-a');
+  const second = createRechargeSessionGuard('consumer-b:token-b');
+  let resolveRequest;
+  let updates = 0;
+  const previousUserRequest = new Promise((resolve) => { resolveRequest = resolve; }).then(() => {
+    if (first.isActive('consumer-a:token-a')) updates += 1;
+  });
+  first.dispose();
+  resolveRequest();
+  await previousUserRequest;
+  assert.equal(first.isActive('consumer-a:token-a'), false);
+  assert.equal(first.isActive('consumer-b:token-b'), false);
+  assert.equal(second.isActive('consumer-b:token-b'), true);
+  assert.equal(updates, 0);
+});
+
+test('wallet UI remounts all state for a new user and guards stale async session work', async () => {
+  const source = await readFile(new URL('../../app/consumer/wallet.tsx', import.meta.url), 'utf8');
+  assert.match(source, /key=\{`\$\{user\.id\}:\$\{accessToken\}`\}/);
+  assert.match(source, /sessionGuard\.dispose\(\)/);
+  assert.match(source, /if \(!isCurrentSession\(\)\) return;/);
+});
+
+test('late Razorpay script load after checkout disposal cannot initialize checkout', () => {
+  const lifecycle = createCheckoutDisposalGuard();
+  let openCalls = 0;
+  const onload = () => {
+    if (lifecycle.isDisposed()) return;
+    openCalls += 1;
+  };
+  lifecycle.dispose();
+  onload();
+  assert.equal(openCalls, 0);
+});
+
+test('native checkout navigation allows only Razorpay checkout origins and inline bootstrap', () => {
+  for (const url of [
+    'about:blank',
+    'https://checkout.razorpay.com/v1/checkout/public',
+    'https://api.razorpay.com/v1/checkout/public',
+  ]) assert.equal(isAllowedRazorpayNavigation(url), true, url);
+  for (const url of [
+    'http://checkout.razorpay.com/v1/checkout',
+    'https://evil.example/payment',
+    'https://sub.checkout.razorpay.com/',
+    'upi://pay?pa=merchant',
+    'javascript:alert(1)',
+    'not a url',
+  ]) assert.equal(isAllowedRazorpayNavigation(url), false, url);
+});
 
 async function importTypeScriptSource(source) {
   const output = ts.transpileModule(source, {

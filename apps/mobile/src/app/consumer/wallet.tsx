@@ -1,5 +1,5 @@
 import { useFocusEffect } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { StyleSheet, TextInput, View } from 'react-native';
 
 import { ConsumerSignInPrompt } from '@/components/consumer-sign-in-prompt';
@@ -8,7 +8,7 @@ import { AppScreen } from '@/components/ui/app-screen';
 import { StatePanel } from '@/components/ui/state-panel';
 import { Text } from '@/components/ui/text';
 import { Spacing } from '@/constants/theme';
-import { isUnauthorizedError } from '@/features/auth/api';
+import { isUnauthorizedError, type CurrentUser } from '@/features/auth/api';
 import { useSession } from '@/features/auth/session-context';
 import { formatRupees } from '@/features/consumer/format';
 import {
@@ -22,6 +22,7 @@ import {
 } from '@/features/consumer/api';
 import {
   classifyRechargeVerification,
+  createRechargeSessionGuard,
   describeRechargeStatus,
   isDefinitiveRechargeValidationError,
   isRechargeSettled,
@@ -37,8 +38,30 @@ type CreateAttempt = { amountPaise: number; idempotencyKey: string; rechargeId?:
 type CheckoutAttempt = { recharge: RechargeCreation; result?: RazorpayCheckoutResult };
 
 export default function ConsumerWalletScreen() {
-  const theme = useTheme();
   const { accessToken, user, signOut } = useSession();
+  if (!accessToken || !user) return <ConsumerSignInPrompt title="Wallet" />;
+  return (
+    <ConsumerWalletSession
+      key={`${user.id}:${accessToken}`}
+      accessToken={accessToken}
+      user={user}
+      signOut={signOut}
+    />
+  );
+}
+
+function ConsumerWalletSession({
+  accessToken,
+  user,
+  signOut,
+}: {
+  accessToken: string;
+  user: CurrentUser;
+  signOut: () => void;
+}) {
+  const theme = useTheme();
+  const sessionKey = `${user.id}:${accessToken}`;
+  const sessionGuardRef = useRef<ReturnType<typeof createRechargeSessionGuard> | null>(null);
   const [wallet, setWallet] = useState<Wallet | null>(null);
   const [transactions, setTransactions] = useState<WalletTransaction[]>([]);
   const [recharges, setRecharges] = useState<Recharge[]>([]);
@@ -53,57 +76,73 @@ export default function ConsumerWalletScreen() {
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
 
+  useEffect(() => {
+    const sessionGuard = createRechargeSessionGuard(sessionKey);
+    sessionGuardRef.current = sessionGuard;
+    return () => {
+      sessionGuard.dispose();
+      if (sessionGuardRef.current === sessionGuard) sessionGuardRef.current = null;
+    };
+  }, [sessionKey]);
+
+  const isCurrentSession = useCallback(
+    () => sessionGuardRef.current?.isActive(sessionKey) === true,
+    [sessionKey],
+  );
+
   const load = useCallback(async () => {
-    if (!accessToken) return;
+    if (!isCurrentSession()) return;
     setLoading(true);
     setError('');
     try {
       const [balance, history, rechargeHistory] = await Promise.all([
         getWallet(accessToken), listWalletTransactions(accessToken), listWalletRecharges(accessToken),
       ]);
+      if (!isCurrentSession()) return;
+      const savedAttempt = await getRechargeAttempt(user.id);
+      if (!isCurrentSession()) return;
       setWallet(balance);
       setTransactions(history);
       setRecharges(rechargeHistory);
-      if (user) {
-        const savedAttempt = await getRechargeAttempt(user.id);
-        if (savedAttempt?.kind === 'create') {
+      if (savedAttempt?.kind === 'create') {
           const matchingRecharge = rechargeHistory.find(({ id }) => savedAttempt.kind === 'create' && id === savedAttempt.rechargeId);
           if (matchingRecharge && (matchingRecharge.status === 'settled' || matchingRecharge.status === 'abandoned')) {
             await clearRechargeAttempt(user.id);
+            if (!isCurrentSession()) return;
             setCreateAttempt(null);
           } else setCreateAttempt(savedAttempt);
-        }
-        else if (savedAttempt?.kind === 'checkout') {
+      } else if (savedAttempt?.kind === 'checkout') {
           const current = rechargeHistory.find(({ id }) => id === savedAttempt.recharge.id);
           if (current && (current.status === 'settled' || current.status === 'abandoned')) {
             await clearRechargeAttempt(user.id);
+            if (!isCurrentSession()) return;
             setCheckoutAttempt(null);
           } else setCheckoutAttempt({ recharge: savedAttempt.recharge, result: savedAttempt.result });
-        }
-        else if (savedAttempt?.kind === 'pending') {
+      } else if (savedAttempt?.kind === 'pending') {
           const current = rechargeHistory.find(({ id }) => id === savedAttempt.rechargeId);
           if (current?.status === 'settled' || current?.status === 'abandoned') {
             await clearRechargeAttempt(user.id);
+            if (!isCurrentSession()) return;
             setPendingRechargeId('');
             setReconciliationRequired(false);
           } else {
             setPendingRechargeId(savedAttempt.rechargeId);
             setReconciliationRequired(savedAttempt.reconciliationRequired);
           }
-        }
       }
     } catch (cause) {
+      if (!isCurrentSession()) return;
       if (isUnauthorizedError(cause)) signOut();
       setError(cause instanceof Error ? cause.message : 'Could not load wallet information.');
     } finally {
-      setLoading(false);
+      if (isCurrentSession()) setLoading(false);
     }
-  }, [accessToken, signOut, user]);
+  }, [accessToken, isCurrentSession, signOut, user]);
 
   useFocusEffect(useCallback(() => { void load(); }, [load]));
 
   const startRecharge = useCallback(async (attempt: CreateAttempt) => {
-    if (!accessToken || busy) return;
+    if (!isCurrentSession() || busy) return;
     setBusy(true);
     setError('');
     setMessage('');
@@ -111,10 +150,12 @@ export default function ConsumerWalletScreen() {
     try {
       if (!user) return;
       await saveRechargeAttempt(user.id, { kind: 'create', ...attempt });
+      if (!isCurrentSession()) return;
       const recharge = await createWalletRecharge(accessToken, {
         amountPaise: attempt.amountPaise,
         idempotencyKey: attempt.idempotencyKey,
       });
+      if (!isCurrentSession()) return;
       if (recharge.status === 'awaiting_payment' && recharge.razorpayOrderId && recharge.razorpayKeyId) {
         const checkout = { recharge };
         await saveRechargeAttempt(user.id, { kind: 'checkout', recharge });
@@ -136,6 +177,7 @@ export default function ConsumerWalletScreen() {
       }
       await load();
     } catch (cause) {
+      if (!isCurrentSession()) return;
       if (isUnauthorizedError(cause)) signOut();
       const status = typeof cause === 'object' && cause !== null && 'status' in cause ? cause.status : undefined;
       if (typeof status === 'number' && isDefinitiveRechargeValidationError(status)) {
@@ -144,9 +186,9 @@ export default function ConsumerWalletScreen() {
       }
       setError(cause instanceof Error ? cause.message : 'Recharge request could not be completed. Retry will use the same idempotency key.');
     } finally {
-      setBusy(false);
+      if (isCurrentSession()) setBusy(false);
     }
-  }, [accessToken, busy, load, signOut, user]);
+  }, [accessToken, busy, isCurrentSession, load, signOut, user]);
 
   const requestRecharge = useCallback(() => {
     if (busy || !user) return;
@@ -167,16 +209,19 @@ export default function ConsumerWalletScreen() {
   }, [amount, busy, checkoutAttempt, createAttempt, pendingRechargeId, recharges, startRecharge, user]);
 
   const handleCheckoutResult = useCallback(async (result: RazorpayCheckoutResult) => {
-    if (!accessToken || !checkoutAttempt || !user || busy) return;
+    if (!isCurrentSession() || !checkoutAttempt || !user || busy) return;
     setBusy(true);
     setCheckoutAttempt({ ...checkoutAttempt, result });
     setError('');
     setMessage('Checking payment with the backend. Checkout success is not payment confirmation.');
     try {
       await saveRechargeAttempt(user.id, { kind: 'checkout', recharge: checkoutAttempt.recharge, result });
+      if (!isCurrentSession()) return;
       const verification: RechargeVerificationInput = result;
       const outcome = await verifyWalletRecharge(accessToken, checkoutAttempt.recharge.id, verification);
+      if (!isCurrentSession()) return;
       const recharge = await getWalletRecharge(accessToken, checkoutAttempt.recharge.id);
+      if (!isCurrentSession()) return;
       setRecharges((current) => [recharge, ...current.filter(({ id }) => id !== recharge.id)]);
       const verificationState = classifyRechargeVerification(outcome, recharge);
       if (verificationState === 'settled') {
@@ -200,23 +245,25 @@ export default function ConsumerWalletScreen() {
         await load();
       }
     } catch (cause) {
+      if (!isCurrentSession()) return;
       if (isUnauthorizedError(cause)) signOut();
       setError(cause instanceof Error ? `${cause.message} You can retry verification with the same checkout result.` : 'Payment verification failed. Retry verification; do not start another recharge.');
       setCheckoutAttempt({ ...checkoutAttempt, result });
     } finally {
-      setBusy(false);
+      if (isCurrentSession()) setBusy(false);
     }
-  }, [accessToken, busy, checkoutAttempt, load, signOut, user]);
+  }, [accessToken, busy, checkoutAttempt, isCurrentSession, load, signOut, user]);
 
   const retryVerification = useCallback(() => {
     if (checkoutAttempt?.result) void handleCheckoutResult(checkoutAttempt.result);
   }, [checkoutAttempt, handleCheckoutResult]);
 
   const refreshRecharge = useCallback(async (rechargeId: string) => {
-    if (!accessToken || busy) return;
+    if (!isCurrentSession() || busy) return;
     setBusy(true);
     try {
       const recharge = await getWalletRecharge(accessToken, rechargeId);
+      if (!isCurrentSession()) return;
       setRecharges((current) => [recharge, ...current.filter(({ id }) => id !== recharge.id)]);
       await load();
       if (isRechargeSettled(recharge)) setMessage('Recharge settlement is confirmed by the backend.');
@@ -227,13 +274,13 @@ export default function ConsumerWalletScreen() {
         if (user) await clearRechargeAttempt(user.id);
       }
     } catch (cause) {
+      if (!isCurrentSession()) return;
       setError(cause instanceof Error ? cause.message : 'Recharge status could not be refreshed.');
     } finally {
-      setBusy(false);
+      if (isCurrentSession()) setBusy(false);
     }
-  }, [accessToken, busy, checkoutAttempt, load, user]);
+  }, [accessToken, busy, checkoutAttempt, isCurrentSession, load, user]);
 
-  if (!accessToken) return <ConsumerSignInPrompt title="Wallet" />;
   if (loading) return <AppScreen><StatePanel kind="loading" title="Loading wallet" message="Getting your balance, transactions and recharges." /></AppScreen>;
   if (error && !wallet) return <AppScreen><Text variant="title">Wallet</Text><StatePanel kind="error" title="Wallet could not load" message={error} /><ActionButton onPress={() => void load()} title="Try again" /></AppScreen>;
   if (!wallet) return <AppScreen><StatePanel title="Wallet unavailable" message="No wallet information was returned." /></AppScreen>;
@@ -250,12 +297,14 @@ export default function ConsumerWalletScreen() {
             amountPaise={checkoutAttempt.recharge.amountPaise}
             keyId={checkoutAttempt.recharge.razorpayKeyId ?? ''}
             orderId={checkoutAttempt.recharge.razorpayOrderId ?? ''}
-            onResult={(result) => void handleCheckoutResult(result)}
+            onResult={(result) => { if (isCurrentSession()) void handleCheckoutResult(result); }}
             onDismiss={() => {
+              if (!isCurrentSession()) return;
               setCheckoutVisible(false);
               setMessage('Checkout was closed. The recharge remains pending until backend confirmation; you can resume the same payment order.');
             }}
             onFailure={(description) => {
+              if (!isCurrentSession()) return;
               setCheckoutVisible(false);
               setError(description ? `Checkout reported: ${description}. No wallet credit is assumed; refresh status or resume the same order.` : 'Checkout reported a payment failure. No wallet credit is assumed; refresh status or resume the same order.');
             }}

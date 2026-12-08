@@ -3,6 +3,7 @@ import { View } from 'react-native';
 
 import { StatePanel } from '@/components/ui/state-panel';
 import { Text } from '@/components/ui/text';
+import { createCheckoutDisposalGuard } from './recharge-workflows.mjs';
 import type { RazorpayCheckoutResult } from './razorpay-checkout';
 
 type RazorpayOptions = {
@@ -47,11 +48,13 @@ export function RazorpayCheckout({
   callbacks.current = { onResult, onDismiss, onFailure };
 
   useEffect(() => {
+    const lifecycle = createCheckoutDisposalGuard();
     let checkout: RazorpayInstance | undefined;
     const script = document.createElement('script');
     script.src = 'https://checkout.razorpay.com/v1/checkout.js';
     script.async = true;
     script.onload = () => {
+      if (lifecycle.isDisposed()) return;
       if (!window.Razorpay) {
         callbacks.current.onFailure('Razorpay checkout did not initialize.');
         return;
@@ -69,9 +72,12 @@ export function RazorpayCheckout({
       checkout.on('payment.failed', (response) => callbacks.current.onFailure(response.error?.description));
       checkout.open();
     };
-    script.onerror = () => callbacks.current.onFailure('Razorpay checkout could not be loaded.');
+    script.onerror = () => {
+      if (!lifecycle.isDisposed()) callbacks.current.onFailure('Razorpay checkout could not be loaded.');
+    };
     document.head.appendChild(script);
     return () => {
+      lifecycle.dispose();
       checkout?.close();
       script.remove();
     };
