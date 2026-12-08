@@ -13,6 +13,7 @@ jest.mock("../src/domains/auth/auth.service", () => ({
 }));
 jest.mock("../src/domains/deliveries/delivery.service", () => ({
   listTodayDeliveryStops: jest.fn(async () => [{ orderId: "order-1", deliveryStatus: "open" }]),
+  getTodayRiderLoadSummary: jest.fn(async () => [{ productId: "milk-1", productName: "Milk", productUnit: "L", quantity: 3 }]),
   listDeliveryActionHistory: jest.fn(async () => [{ id: "action-1", orderId: "order-1", outcome: "not_delivered" }]),
   submitRiderDeliveryAction: jest.fn(async (_riderId: string, _orderId: string, input: any) => ({
     replayed: false,
@@ -27,6 +28,15 @@ jest.mock("../src/domains/deliveries/delivery.service", () => ({
 }));
 jest.mock("../src/domains/users/user.service", () => ({
   assignRiderToConsumer: jest.fn(async (userId: string, riderId: string | null) => ({ id: userId, assignedRiderId: riderId ?? undefined })),
+}));
+jest.mock("../src/domains/routes/route.service", () => ({
+  startRiderRoute: jest.fn(async (routeId: string) => ({ routeId, deliveryDate: "2026-12-09", startedAt: "2026-12-09T00:00:00.000Z" })),
+  assignConsumerToRider: jest.fn(async (userId: string, riderId: string | null) => ({ id: userId, assignedRiderId: riderId ?? undefined })),
+  createRiderRoute: jest.fn(async (name: string, riderId: string) => ({ id: "route-1", name, riderId, isActive: true })),
+  listRiderRoutes: jest.fn(async () => [{ id: "route-1", name: "East", riderId: "rider-1", riderName: "Rider", isActive: true, customers: [] }]),
+  updateRiderRoute: jest.fn(async () => ({ id: "route-1" })),
+  replaceRouteStops: jest.fn(async (routeId: string, customerIds: string[]) => ({ routeId, customerIds, updated: true })),
+  listRouteAssignmentAudits: jest.fn(async () => []), listUnassignedOrders: jest.fn(async () => []), reassignOpenOrder: jest.fn(async () => ({})),
 }));
 
 const app = createApp();
@@ -44,6 +54,19 @@ describe("delivery APIs", () => {
     const denied = await request(app).get("/api/v1/deliveries/today").set("authorization", `Bearer ${consumerToken}`);
     expect(denied.status).toBe(403);
     expect(denied.body.error.code).toBe("FORBIDDEN");
+  });
+
+  it("provides the rider load summary", async () => {
+    const response = await request(app).get("/api/v1/deliveries/today/load").set("authorization", `Bearer ${riderToken}`);
+    expect(response.status).toBe(200);
+    expect(response.body.data.products).toEqual([{ productId: "milk-1", productName: "Milk", productUnit: "L", quantity: 3 }]);
+  });
+
+  it("allows an authenticated Rider to mark their route started", async () => {
+    const response = await request(app).post("/api/v1/deliveries/routes/507f1f77bcf86cd799439021/start")
+      .set("authorization", `Bearer ${riderToken}`);
+    expect(response.status).toBe(200);
+    expect(response.body.data).toMatchObject({ routeId: "507f1f77bcf86cd799439021", deliveryDate: "2026-12-09" });
   });
 
   it("validates delivery proof and returns accepted actions", async () => {
@@ -119,8 +142,27 @@ describe("delivery APIs", () => {
     expect(denied.status).toBe(403);
 
     const allowed = await request(app).patch("/api/v1/admin/users/507f1f77bcf86cd799439003/rider")
-      .set("authorization", `Bearer ${adminToken}`).send({ riderId: "507f1f77bcf86cd799439001" });
+      .set("authorization", `Bearer ${adminToken}`).send({ riderId: "507f1f77bcf86cd799439001", reason: "Balancing route assignments" });
     expect(allowed.status).toBe(200);
     expect(allowed.body).toMatchObject({ success: true, data: { id: "507f1f77bcf86cd799439003", assignedRiderId: "507f1f77bcf86cd799439001" } });
+  });
+
+  it("creates routes and accepts an ordered customer stop list only for Admins", async () => {
+    const denied = await request(app).post("/api/v1/admin/routes")
+      .set("authorization", `Bearer ${consumerToken}`)
+      .send({ name: "East", riderId: "507f1f77bcf86cd799439001" });
+    expect(denied.status).toBe(403);
+
+    const created = await request(app).post("/api/v1/admin/routes")
+      .set("authorization", `Bearer ${adminToken}`)
+      .send({ name: "East", riderId: "507f1f77bcf86cd799439001" });
+    expect(created.status).toBe(201);
+    expect(created.body.data).toMatchObject({ name: "East", riderId: "507f1f77bcf86cd799439001" });
+
+    const stops = await request(app).put("/api/v1/admin/routes/507f1f77bcf86cd799439021/stops")
+      .set("authorization", `Bearer ${adminToken}`)
+      .send({ customerIds: ["507f1f77bcf86cd799439003", "507f1f77bcf86cd799439004"], reason: "Set delivery order" });
+    expect(stops.status).toBe(200);
+    expect(stops.body.data.customerIds).toEqual(["507f1f77bcf86cd799439003", "507f1f77bcf86cd799439004"]);
   });
 });
