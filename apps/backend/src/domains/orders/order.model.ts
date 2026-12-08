@@ -1,5 +1,5 @@
 import mongoose, { type InferSchemaType } from "mongoose";
-import { ORDER_STATUSES } from "@worli-dairy/shared";
+import { DELIVERY_NOT_DELIVERED_REASONS, DELIVERY_STATUSES, ORDER_STATUSES } from "@worli-dairy/shared";
 import { MAX_AUDIT_REASON_LENGTH } from "../../utils/validation-limits";
 
 export const orderLineSchema = new mongoose.Schema({
@@ -21,6 +21,11 @@ const orderSchema = new mongoose.Schema({
   items: { type: [orderLineSchema], required: true, validate: (items: unknown[]) => items.length > 0 },
   totalAmountPaise: { type: Number, required: true, min: 1, validate: Number.isSafeInteger },
   status: { type: String, enum: [...ORDER_STATUSES], default: "scheduled", required: true },
+  assignedRiderId: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+  deliveryStatus: { type: String, enum: [...DELIVERY_STATUSES], default: "open", required: true },
+  notDeliveredReason: { type: String, enum: [...DELIVERY_NOT_DELIVERED_REASONS] },
+  deliveredAt: { type: Date },
+  pendingDeliveryActionId: { type: mongoose.Schema.Types.ObjectId, ref: "DeliveryAction" },
   cancelledAt: { type: Date },
   cancelledBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
   cancellationReason: { type: String, trim: true, maxlength: MAX_AUDIT_REASON_LENGTH },
@@ -28,6 +33,7 @@ const orderSchema = new mongoose.Schema({
 
 orderSchema.index({ userId: 1, deliveryDate: 1 }, { unique: true });
 orderSchema.index({ deliveryDate: 1, status: 1 });
+orderSchema.index({ deliveryDate: 1, assignedRiderId: 1, deliveryStatus: 1 });
 orderSchema.index({ generationRunId: 1 });
 
 export type OrderRecord = InferSchemaType<typeof orderSchema>;

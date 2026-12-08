@@ -11,6 +11,7 @@ import { Product } from "../products/product.model";
 import { getGenerationCutoffContext } from "../settings/business-calendar.service";
 import { Subscription } from "../subscriptions/subscription.model";
 import { resolveSubscriptionForDate, type SubscriptionScheduleSource } from "../subscriptions/subscription-schedule";
+import { User } from "../users/user.model";
 import { WalletTransaction } from "../wallet/wallet.model";
 import { Order } from "./order.model";
 import { OrderGenerationItem, OrderGenerationRun } from "./order-generation.model";
@@ -465,6 +466,8 @@ async function createOrderAndCompleteItem(
         return;
       }
 
+      const consumer = await User.findById(item.userId).select("assignedRiderId").session(session).lean();
+
       const [order] = await Order.create([{
         userId: item.userId,
         deliveryDate,
@@ -472,6 +475,8 @@ async function createOrderAndCompleteItem(
         items: lineItems,
         totalAmountPaise,
         status: "scheduled",
+        deliveryStatus: "open",
+        ...(consumer?.assignedRiderId ? { assignedRiderId: consumer.assignedRiderId } : {}),
       }], { session });
       const completion = await OrderGenerationItem.updateOne(
         { _id: item._id, runId, status: "pending", snapshotReady: true },

@@ -34,19 +34,68 @@ async function requireConsumer(userId: string): Promise<void> {
   }
 }
 
-async function getOrCreateWallet(userId: string) {
+async function getOrCreateWallet(userId: string, session?: mongoose.ClientSession) {
   try {
     return await Wallet.findOneAndUpdate(
       { userId },
       { $setOnInsert: { userId, balancePaise: 0 } },
-      { returnDocument: "after", upsert: true, setDefaultsOnInsert: true },
+      { returnDocument: "after", upsert: true, setDefaultsOnInsert: true, ...(session ? { session } : {}) },
     ).lean();
   } catch (error) {
     if (!isDuplicateKeyError(error)) throw error;
-    const existing = await Wallet.findOne({ userId }).lean();
+    let query = Wallet.findOne({ userId });
+    if (session) query = query.session(session);
+    const existing = await query.lean();
     if (!existing) throw error;
     return existing;
   }
+}
+
+export async function recordDeliveryDebit(
+  userId: mongoose.Types.ObjectId,
+  orderId: mongoose.Types.ObjectId,
+  amountPaise: number,
+  session: mongoose.ClientSession,
+) {
+  const idempotencyKey = `delivery:${String(orderId)}`;
+  const existing = await WalletTransaction.findOne({ userId, idempotencyKey }).session(session).lean();
+  if (existing) {
+    if (existing.type !== "delivery_debit" || existing.amountPaise !== amountPaise) {
+      throw new AppError(409, API_ERROR_CODES.IDEMPOTENCY_KEY_CONFLICT, "Delivery debit key conflicts with an existing wallet transaction");
+    }
+    return { transaction: existing, replayed: true };
+  }
+
+  const wallet = await getOrCreateWallet(String(userId), session);
+  if (!wallet) throw new Error("Wallet could not be initialized for delivery settlement");
+  if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0) {
+    throw new AppError(409, API_ERROR_CODES.WALLET_BALANCE_LIMIT_EXCEEDED, "Order amount is outside the supported wallet range");
+  }
+  const lowestAllowedBalance = Number.MIN_SAFE_INTEGER + amountPaise;
+  if (!Number.isSafeInteger(lowestAllowedBalance)) {
+    throw new AppError(409, API_ERROR_CODES.WALLET_BALANCE_LIMIT_EXCEEDED, "Delivery would exceed the safe wallet balance range");
+  }
+
+  const updatedWallet = await Wallet.findOneAndUpdate(
+    { _id: wallet._id, balancePaise: { $gte: lowestAllowedBalance, $lte: Number.MAX_SAFE_INTEGER } },
+    { $inc: { balancePaise: -amountPaise } },
+    { returnDocument: "after", session, runValidators: true },
+  ).lean();
+  if (!updatedWallet || !Number.isSafeInteger(updatedWallet.balancePaise)) {
+    throw new AppError(409, API_ERROR_CODES.WALLET_BALANCE_LIMIT_EXCEEDED, "Delivery would exceed the safe wallet balance range");
+  }
+
+  const [transaction] = await WalletTransaction.create([{
+    userId,
+    walletId: updatedWallet._id,
+    type: "delivery_debit",
+    amountPaise,
+    balanceDeltaPaise: -amountPaise,
+    balanceAfterPaise: updatedWallet.balancePaise,
+    reason: `Successful delivery for order ${String(orderId)}`,
+    idempotencyKey,
+  }], { session });
+  return { transaction: transaction.toObject(), replayed: false };
 }
 
 export async function getWallet(userId: string) {

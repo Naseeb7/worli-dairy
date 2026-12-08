@@ -33,6 +33,10 @@ export async function listOrdersForDate(deliveryDate: string): Promise<OrderCont
     })),
     totalAmountPaise: order.totalAmountPaise,
     status: order.status,
+    ...(order.deliveryStatus ? { deliveryStatus: order.deliveryStatus } : {}),
+    ...(order.deliveredAt ? { deliveredAt: order.deliveredAt.toISOString() } : {}),
+    ...(order.assignedRiderId ? { assignedRiderId: String(order.assignedRiderId) } : {}),
+    ...(order.notDeliveredReason ? { notDeliveredReason: order.notDeliveredReason } : {}),
     ...(order.cancelledAt ? { cancelledAt: order.cancelledAt.toISOString() } : {}),
     ...(order.cancelledBy ? { cancelledBy: String(order.cancelledBy) } : {}),
     ...(order.cancellationReason ? { cancellationReason: order.cancellationReason } : {}),
@@ -44,7 +48,7 @@ export async function cancelScheduledOrder(orderId: string, adminId: string, rea
     throw new AppError(404, API_ERROR_CODES.ORDER_NOT_FOUND, "Order not found");
   }
   const order = await Order.findOneAndUpdate(
-    { _id: orderId, status: "scheduled" },
+    { _id: orderId, status: "scheduled", $or: [{ deliveryStatus: "open" }, { deliveryStatus: { $exists: false } }] },
     { $set: { status: "cancelled", cancelledAt: new Date(), cancelledBy: adminId, cancellationReason: reason.trim() } },
     { returnDocument: "after", runValidators: true },
   ).lean();
