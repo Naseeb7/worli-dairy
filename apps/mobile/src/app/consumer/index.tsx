@@ -10,6 +10,7 @@ import { Spacing } from '@/constants/theme';
 import { useSession } from '@/features/auth/session-context';
 import { isUnauthorizedError } from '@/features/auth/api';
 import { FREQUENCY_LABELS, formatRupees } from '@/features/consumer/format';
+import { calculateDailySubscriptionCost } from '@/features/consumer/subscription-cost';
 import { getWallet, listProducts, listSubscriptions } from '@/features/consumer/api';
 import type { Product, Subscription, Wallet } from '@/features/consumer/types';
 import { useTheme } from '@/hooks/use-theme';
@@ -53,7 +54,9 @@ export default function ConsumerHome() {
   if (!data) return <AppScreen><StatePanel title="No overview available" message="Try again to load your account." /><ActionButton onPress={() => void load()} title="Try again" /></AppScreen>;
 
   const activeSubscriptions = data.subscriptions.filter((subscription) => subscription.status === 'active');
-  const productById = new Map(data.products.map((product) => [product._id, product]));
+  const productById = new Map(data.products.filter((product) => product.isActive).map((product) => [product._id, product]));
+  const dailySubscriptionCostPaise = calculateDailySubscriptionCost(activeSubscriptions, productById);
+  const twoDaySubscriptionCostPaise = dailySubscriptionCostPaise === null ? null : dailySubscriptionCostPaise * 2;
 
   return (
     <AppScreen>
@@ -66,6 +69,11 @@ export default function ConsumerHome() {
       <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
         <Text variant="heading">Wallet balance</Text>
         <Text variant="title" style={{ color: theme.primary }}>{formatRupees(data.wallet.balancePaise)}</Text>
+        {twoDaySubscriptionCostPaise !== null && data.wallet.balancePaise < twoDaySubscriptionCostPaise ? (
+          <Text accessibilityRole="alert" style={{ color: theme.danger }}>
+            Your balance is below two days of subscription costs (about {formatRupees(Math.ceil(twoDaySubscriptionCostPaise))}).
+          </Text>
+        ) : null}
         <Link href="/consumer/wallet" asChild>
           <ActionButton title="View wallet" style={StyleSheet.flatten(styles.secondaryButton)} />
         </Link>
