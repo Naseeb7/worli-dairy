@@ -86,17 +86,20 @@ export async function adjustWallet(userId: string, input: WalletAdjustment): Pro
       }
 
       const balanceDeltaPaise = input.type === "credit" ? input.amountPaise : -input.amountPaise;
-      const filter = input.type === "debit"
-        ? { userId, balancePaise: { $gte: input.amountPaise } }
-        : { userId };
+      const balanceBounds = input.type === "credit"
+        ? { $gte: Number.MIN_SAFE_INTEGER, $lte: Number.MAX_SAFE_INTEGER - input.amountPaise }
+        : { $gte: input.amountPaise, $lte: Number.MAX_SAFE_INTEGER };
       const updatedWallet = await Wallet.findOneAndUpdate(
-        filter,
+        { userId, balancePaise: balanceBounds },
         { $inc: { balancePaise: balanceDeltaPaise } },
         { returnDocument: "after", session, runValidators: true },
       ).lean();
 
       if (!updatedWallet) {
-        throw new AppError(409, API_ERROR_CODES.WALLET_INSUFFICIENT_BALANCE, "Wallet balance is insufficient for this debit");
+        if (input.type === "debit") {
+          throw new AppError(409, API_ERROR_CODES.WALLET_INSUFFICIENT_BALANCE, "Wallet balance is insufficient for this debit");
+        }
+        throw new AppError(409, API_ERROR_CODES.WALLET_BALANCE_LIMIT_EXCEEDED, "Wallet balance would exceed the safe integer limit");
       }
 
       const [transaction] = await WalletTransaction.create([{

@@ -76,6 +76,25 @@ integrationDescribe("Wallet transaction integration", () => {
     await expect(listWalletTransactions(String(userId))).resolves.toHaveLength(2);
   });
 
+  it("prevents concurrent credits from combining into an unsafe balance", async () => {
+    await Wallet.create({ userId, balancePaise: Number.MAX_SAFE_INTEGER - 150 });
+    const results = await Promise.allSettled([
+      adjustWallet(String(userId), { type: "credit", amountPaise: 100, reason: "Concurrent safe credit A", idempotencyKey: "safe-credit-a" }),
+      adjustWallet(String(userId), { type: "credit", amountPaise: 100, reason: "Concurrent safe credit B", idempotencyKey: "safe-credit-b" }),
+    ]);
+
+    expect(results.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
+    const rejected = results.find((result) => result.status === "rejected");
+    expect(rejected).toMatchObject({
+      status: "rejected",
+      reason: { statusCode: 409, code: "WALLET_BALANCE_LIMIT_EXCEEDED" },
+    });
+    await expect(getWallet(String(userId))).resolves.toEqual({ balancePaise: Number.MAX_SAFE_INTEGER - 50 });
+    const ledger = await listWalletTransactions(String(userId));
+    expect(ledger).toHaveLength(1);
+    expect(ledger[0].balanceAfterPaise).toBe(Number.MAX_SAFE_INTEGER - 50);
+  });
+
   it("rolls back balance changes if ledger insertion fails", async () => {
     await expect(adjustWallet(String(userId), {
       type: "credit", amountPaise: 100, reason: "", idempotencyKey: "invalid-ledger-entry",
