@@ -1,6 +1,66 @@
 export const ORDER_STATUSES = ["scheduled", "cancelled"] as const;
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
 
+export const DELIVERY_STATUSES = ["open", "delivered", "not_delivered", "pending_review"] as const;
+export type DeliveryStatus = (typeof DELIVERY_STATUSES)[number];
+
+export const DELIVERY_OUTCOMES = ["delivered", "not_delivered"] as const;
+export type DeliveryOutcome = (typeof DELIVERY_OUTCOMES)[number];
+
+export const DELIVERY_ACTION_STATUSES = ["accepted", "pending_review", "approved", "rejected"] as const;
+export type DeliveryActionStatus = (typeof DELIVERY_ACTION_STATUSES)[number];
+
+export const RIDER_NOT_DELIVERED_REASONS = [
+  "customer unavailable",
+  "gate locked",
+  "address not found",
+] as const;
+export type RiderNotDeliveredReason = (typeof RIDER_NOT_DELIVERED_REASONS)[number];
+
+export const DELIVERY_NOT_DELIVERED_REASONS = [
+  ...RIDER_NOT_DELIVERED_REASONS,
+  "missed delivery window",
+] as const;
+export type DeliveryNotDeliveredReason = (typeof DELIVERY_NOT_DELIVERED_REASONS)[number];
+
+export interface DeliveryGpsEvidence {
+  latitude: number;
+  longitude: number;
+  accuracyMeters?: number;
+}
+
+export interface DeliveryActionContract {
+  id: string;
+  orderId: string;
+  source: "rider" | "system";
+  riderId?: string;
+  outcome: DeliveryOutcome;
+  reason?: DeliveryNotDeliveredReason;
+  status: DeliveryActionStatus;
+  deviceTimestamp?: string;
+  serverReceivedAt: string;
+  effectiveAt?: string;
+  processedAt?: string;
+  gps?: DeliveryGpsEvidence;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  reviewDecision?: "approved" | "rejected";
+  reviewReason?: string;
+}
+
+export interface DeliveryStopContract {
+  orderId: string;
+  userId: string;
+  customer: { id: string; name: string; phone: string };
+  deliveryDate: string;
+  deliveryStatus: DeliveryStatus;
+  deliveredAt?: string;
+  totalAmountPaise: number;
+  items: OrderLineContract[];
+  notDeliveredReason?: DeliveryNotDeliveredReason;
+  assignedRiderId?: string;
+}
+
 export interface OrderLineContract {
   subscriptionId: string;
   productId: string;
@@ -19,6 +79,10 @@ export interface OrderContract {
   items: OrderLineContract[];
   totalAmountPaise: number;
   status: OrderStatus;
+  deliveryStatus?: DeliveryStatus;
+  deliveredAt?: string;
+  assignedRiderId?: string;
+  notDeliveredReason?: DeliveryNotDeliveredReason;
   cancelledAt?: string;
   cancelledBy?: string;
   cancellationReason?: string;
@@ -49,7 +113,7 @@ export interface WalletContract {
   balancePaise: number;
 }
 
-export const WALLET_TRANSACTION_TYPES = ["admin_credit", "admin_debit"] as const;
+export const WALLET_TRANSACTION_TYPES = ["admin_credit", "admin_debit", "delivery_debit"] as const;
 export type WalletTransactionType = (typeof WALLET_TRANSACTION_TYPES)[number];
 
 export interface WalletTransactionContract {
