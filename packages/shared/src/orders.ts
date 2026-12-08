@@ -48,6 +48,27 @@ export interface DeliveryActionContract {
   reviewReason?: string;
 }
 
+export type RiderDeliveryActionRequestContract =
+  | {
+      idempotencyKey: string;
+      outcome: Extract<DeliveryOutcome, "delivered">;
+      deviceTimestamp: string;
+      gps: DeliveryGpsEvidence;
+      reason?: never;
+    }
+  | {
+      idempotencyKey: string;
+      outcome: Extract<DeliveryOutcome, "not_delivered">;
+      reason: RiderNotDeliveredReason;
+      deviceTimestamp?: string;
+      gps?: DeliveryGpsEvidence;
+    };
+
+export interface RiderDeliveryActionResultContract {
+  action: DeliveryActionContract;
+  replayed: boolean;
+}
+
 export interface DeliveryStopContract {
   orderId: string;
   userId: string;
