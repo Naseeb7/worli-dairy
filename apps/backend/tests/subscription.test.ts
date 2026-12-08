@@ -1,17 +1,24 @@
 jest.mock("../src/domains/subscriptions/subscription.model", () => ({ Subscription: { create: jest.fn(), find: jest.fn(), findOne: jest.fn() }, subscriptionFrequencies: ["daily", "alternate_days", "weekdays"] }));
 jest.mock("../src/domains/products/product.model", () => ({ Product: { findOne: jest.fn() } }));
-jest.mock("../src/domains/settings/settings.model", () => ({ Settings: { findById: jest.fn() } }));
+jest.mock("../src/domains/settings/business-calendar.service", () => ({ getActiveBusinessSettings: jest.fn() }));
 import { Product } from "../src/domains/products/product.model";
-import { Settings } from "../src/domains/settings/settings.model";
+import { getActiveBusinessSettings } from "../src/domains/settings/business-calendar.service";
 import { Subscription } from "../src/domains/subscriptions/subscription.model";
+import { addBusinessDays, businessTimeAt } from "../src/utils/business-time";
 import {
   cancelSubscription, changeSubscription, createSubscription, effectiveDate,
   getSubscription, pauseSubscription, resumeSubscription, skipDelivery,
   subscriptionCreateSchema, pauseInputSchema, subscriptionPatchSchema,
 } from "../src/domains/subscriptions/subscription.service";
 
-const settingsQuery = (settings: object) => ({ lean: jest.fn().mockResolvedValue(settings) });
 const activeProductQuery = (product: object | null) => ({ lean: jest.fn().mockResolvedValue(product) });
+const calendarSettingsAt = (now = new Date()) => {
+  const local = businessTimeAt(now, "Asia/Kolkata");
+  return {
+    subscriptionCutoff: "20:00", timezone: "Asia/Kolkata", riderLockout: "07:00",
+    lastBusinessDate: local.time < "20:00" ? local.date : addBusinessDays(local.date, 1),
+  };
+};
 const createSub = (overrides: Record<string, unknown> = {}) => ({
   _id: "sub-1", userId: "user-1", productId: "product-1", quantity: 1, frequency: "daily",
   status: "active", weekdays: undefined, pauseRanges: [], skippedDates: [], pendingChanges: [],
@@ -21,7 +28,7 @@ const createSub = (overrides: Record<string, unknown> = {}) => ({
 
 beforeEach(() => {
   jest.clearAllMocks();
-  (Settings.findById as jest.Mock).mockReturnValue(settingsQuery({ subscriptionCutoff: "20:00", timezone: "Asia/Kolkata" }));
+  (getActiveBusinessSettings as jest.Mock).mockImplementation(async (now?: Date) => calendarSettingsAt(now));
   (Product.findOne as jest.Mock).mockReturnValue(activeProductQuery({ _id: "product-1" }));
 });
 

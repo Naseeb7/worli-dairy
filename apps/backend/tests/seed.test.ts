@@ -1,9 +1,11 @@
 jest.mock("../src/domains/users/user.model", () => ({ User: { updateOne: jest.fn() } }));
 jest.mock("../src/domains/products/product.model", () => ({ Product: { updateOne: jest.fn() } }));
 jest.mock("../src/domains/settings/settings.model", () => ({ Settings: { updateOne: jest.fn().mockResolvedValue({}) } }));
+jest.mock("../src/domains/settings/business-calendar.service", () => ({ ensureSettingsBaseline: jest.fn().mockResolvedValue(undefined) }));
 import { User } from "../src/domains/users/user.model";
 import { Product } from "../src/domains/products/product.model";
 import { Settings } from "../src/domains/settings/settings.model";
+import { ensureSettingsBaseline } from "../src/domains/settings/business-calendar.service";
 import { seedCoreData } from "../src/seed/seed";
 
 describe("seedCoreData", () => {
@@ -33,6 +35,7 @@ describe("seedCoreData", () => {
     expect(User.updateOne).toHaveBeenCalledTimes(46);
     expect(Product.updateOne).toHaveBeenCalledTimes(12);
     expect(Settings.updateOne).toHaveBeenCalledTimes(2);
+    expect(ensureSettingsBaseline).toHaveBeenCalledTimes(2);
     expect(users.get("9000000001")).toEqual({
       phone: "9000000001",
       name: "Custom Consumer",

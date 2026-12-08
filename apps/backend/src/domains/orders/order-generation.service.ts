@@ -4,7 +4,7 @@ import { API_ERROR_CODES } from "@worli-dairy/shared";
 import { AppError } from "../../middleware/error-handler";
 import { addBusinessDays, businessTimeAt, instantAtBusinessTime } from "../../utils/business-time";
 import { Product } from "../products/product.model";
-import { Settings } from "../settings/settings.model";
+import { getGenerationCutoffContext } from "../settings/business-calendar.service";
 import { Subscription } from "../subscriptions/subscription.model";
 import { resolveSubscriptionForDate, type SubscriptionScheduleSource } from "../subscriptions/subscription-schedule";
 import { WalletTransaction } from "../wallet/wallet.model";
@@ -16,6 +16,10 @@ const RETRY_BACKOFF_MS = [1_000, 5_000] as const;
 const RUN_LEASE_MS = 5 * 60 * 1_000;
 
 type GenerationContext = { deliveryDate: string; cutoffAt: Date };
+type GenerationRunContext = GenerationContext & {
+  settingsRevision: number;
+  settingsSnapshot: { subscriptionCutoff: string; riderLockout: string; timezone: string };
+};
 type RunOutcome = { run: unknown; acquired: boolean };
 type ClaimedGenerationRun = {
   _id: mongoose.Types.ObjectId;
@@ -99,21 +103,15 @@ export function generationContextAt(now: Date, cutoff: string, timezone: string)
   return { deliveryDate, cutoffAt };
 }
 
-async function getSettingsForGeneration() {
-  const settings = await Settings.findById("app").lean();
-  return {
-    cutoff: settings?.subscriptionCutoff ?? "20:00",
-    timezone: settings?.timezone ?? "Asia/Kolkata",
-  };
-}
-
-async function findOrCreateRun(context: GenerationContext) {
+async function findOrCreateRun(context: GenerationRunContext) {
   try {
     return await OrderGenerationRun.findOneAndUpdate(
       { businessDate: context.deliveryDate },
       { $setOnInsert: {
         businessDate: context.deliveryDate,
         cutoffAt: context.cutoffAt,
+        settingsRevision: context.settingsRevision,
+        settingsSnapshot: context.settingsSnapshot,
         status: "running",
         attemptCount: 0,
         attemptsInCycle: 0,
@@ -462,10 +460,9 @@ async function executeClaimedRun(
 }
 
 export async function generateOrders(now = new Date()): Promise<RunOutcome> {
-  const settings = await getSettingsForGeneration();
-  let context: GenerationContext;
+  let context: GenerationRunContext;
   try {
-    context = generationContextAt(now, settings.cutoff, settings.timezone);
+    context = await getGenerationCutoffContext(now);
   } catch (error) {
     if (error instanceof AppError) throw error;
     throw new AppError(500, API_ERROR_CODES.SETTINGS_UNAVAILABLE, "Business cutoff settings are invalid");

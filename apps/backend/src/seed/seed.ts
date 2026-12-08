@@ -1,5 +1,7 @@
 import { Product } from "../domains/products/product.model";
 import { Settings } from "../domains/settings/settings.model";
+import { DEFAULT_APP_SETTINGS } from "../domains/settings/settings.constants";
+import { ensureSettingsBaseline } from "../domains/settings/business-calendar.service";
 import { normalizePhone } from "../domains/auth/auth.service";
 import { User } from "../domains/users/user.model";
 
@@ -29,7 +31,8 @@ export async function seedCoreData(): Promise<void> {
   )));
   await Settings.updateOne(
     { _id: "app" },
-    { $setOnInsert: { subscriptionCutoff: "20:00", riderLockout: "07:00", timezone: "Asia/Kolkata" } },
+    { $setOnInsert: DEFAULT_APP_SETTINGS },
     { upsert: true },
   );
+  await ensureSettingsBaseline();
 }

@@ -5,6 +5,12 @@ import { orderLineSchema } from "./order.model";
 const generationRunSchema = new mongoose.Schema({
   businessDate: { type: String, required: true, match: /^\d{4}-\d{2}-\d{2}$/ },
   cutoffAt: { type: Date, required: true },
+  settingsRevision: { type: Number, min: 0, validate: Number.isSafeInteger },
+  settingsSnapshot: {
+    subscriptionCutoff: { type: String, match: /^([01]\d|2[0-3]):[0-5]\d$/ },
+    riderLockout: { type: String, match: /^([01]\d|2[0-3]):[0-5]\d$/ },
+    timezone: { type: String },
+  },
   status: { type: String, enum: [...ORDER_GENERATION_RUN_STATUSES], required: true, default: "running" },
   attemptCount: { type: Number, required: true, default: 0, min: 0, validate: Number.isSafeInteger },
   attemptsInCycle: { type: Number, required: true, default: 0, min: 0, validate: Number.isSafeInteger },

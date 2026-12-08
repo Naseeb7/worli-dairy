@@ -1,11 +1,11 @@
 import { z } from "zod";
 import { AppError } from "../../middleware/error-handler";
 import { Product } from "../products/product.model";
-import { Settings } from "../settings/settings.model";
+import { getActiveBusinessSettings } from "../settings/business-calendar.service";
 import { Subscription, subscriptionFrequencies } from "./subscription.model";
 import { pendingChangesInDateOrder, subscriptionConfigurationAt, type SubscriptionPendingChange } from "./subscription-schedule";
 import { API_ERROR_CODES } from "@worli-dairy/shared";
-import { addBusinessDays, businessTimeAt } from "../../utils/business-time";
+import { addBusinessDays } from "../../utils/business-time";
 
 const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((date) => {
   const parsed = new Date(`${date}T00:00:00.000Z`);
@@ -41,11 +41,8 @@ function validateFrequencyDays(frequency: string, weekdays: number[] | undefined
 }
 
 export async function effectiveDate(now = new Date()): Promise<string> {
-  const settings = await Settings.findById("app").lean();
-  const timezone = settings?.timezone ?? "Asia/Kolkata";
-  const cutoff = settings?.subscriptionCutoff ?? "20:00";
-  const local = businessTimeAt(now, timezone);
-  return addBusinessDays(local.date, local.time < cutoff ? 1 : 2);
+  const settings = await getActiveBusinessSettings(now);
+  return addBusinessDays(settings.lastBusinessDate, 1);
 }
 
 async function requireActiveProduct(productId: string): Promise<void> {

@@ -3,12 +3,14 @@ import { createApp } from "../src/app";
 import { User } from "../src/domains/users/user.model";
 import { Product } from "../src/domains/products/product.model";
 import { Settings } from "../src/domains/settings/settings.model";
+import { patchSettings } from "../src/domains/settings/settings.service";
 import { env } from "../src/config/env";
 import jwt from "jsonwebtoken";
 
 jest.mock("../src/domains/users/user.model", () => ({ User: { findOne: jest.fn(), findById: jest.fn(), find: jest.fn(), updateOne: jest.fn() } }));
 jest.mock("../src/domains/products/product.model", () => ({ Product: { find: jest.fn(), findOne: jest.fn(), findByIdAndUpdate: jest.fn(), create: jest.fn(), updateOne: jest.fn() } }));
 jest.mock("../src/domains/settings/settings.model", () => ({ Settings: { findById: jest.fn(), findByIdAndUpdate: jest.fn(), updateOne: jest.fn(), create: jest.fn() } }));
+jest.mock("../src/domains/settings/settings.service", () => ({ getSettings: jest.fn(), patchSettings: jest.fn() }));
 const app = createApp();
 const asAdmin = () => `Bearer ${jwt.sign({ sub: "admin1" }, env.JWT_SECRET)}`;
 const asConsumer = () => `Bearer ${jwt.sign({ sub: "consumer1" }, env.JWT_SECRET)}`;
@@ -60,10 +62,11 @@ describe("Milestone 2 identity and core", () => {
 
   it("validates settings patches and restricts them to admins", async () => {
     (User.findById as jest.Mock).mockImplementation((id: string) => query({ _id: id, name: "Admin", phone: "9220000001", role: id === "admin1" ? "admin" : "consumer", isActive: true }));
-    (Settings.findByIdAndUpdate as jest.Mock).mockResolvedValue({ subscriptionCutoff: "19:30", riderLockout: "07:00", timezone: "Asia/Kolkata" });
+    (patchSettings as jest.Mock).mockResolvedValue({ subscriptionCutoff: "19:30", riderLockout: "07:00", timezone: "Asia/Kolkata", pendingRevision: { effectiveAt: "2026-01-01T14:30:00Z" } });
     const response = await request(app).patch("/api/v1/settings").set("Authorization", asAdmin()).send({ subscriptionCutoff: "19:30" });
     expect(response.status).toBe(200);
-    expect(Settings.findByIdAndUpdate).toHaveBeenCalledWith("app", { $set: { subscriptionCutoff: "19:30" } }, { new: true, upsert: true, runValidators: true });
+    expect(patchSettings).toHaveBeenCalledWith({ subscriptionCutoff: "19:30" });
+    expect(response.body.data.pendingRevision.effectiveAt).toBe("2026-01-01T14:30:00Z");
     const denied = await request(app).get("/api/v1/settings").set("Authorization", asConsumer());
     expect(denied.status).toBe(403);
   });

@@ -5,7 +5,7 @@ import { Order } from "../src/domains/orders/order.model";
 import { OrderGenerationItem, OrderGenerationRun } from "../src/domains/orders/order-generation.model";
 import { generateOrders, generationContextAt, retryFailedOrderGeneration } from "../src/domains/orders/order-generation.service";
 import { Product } from "../src/domains/products/product.model";
-import { Settings } from "../src/domains/settings/settings.model";
+import { BusinessCutoffEvent, Settings, SettingsRevision } from "../src/domains/settings/settings.model";
 import { Subscription } from "../src/domains/subscriptions/subscription.model";
 import { User } from "../src/domains/users/user.model";
 import { Wallet, WalletTransaction } from "../src/domains/wallet/wallet.model";
@@ -44,7 +44,7 @@ integrationDescribe("order generation integration", () => {
   beforeAll(async () => {
     await mongoose.connect(env.MONGODB_URI, { dbName: `worli_order_test_${randomUUID().slice(0, 8)}` });
     await Promise.all([
-      User.init(), Product.init(), Settings.init(), Subscription.init(), Wallet.init(), WalletTransaction.init(),
+      User.init(), Product.init(), Settings.init(), SettingsRevision.init(), BusinessCutoffEvent.init(), Subscription.init(), Wallet.init(), WalletTransaction.init(),
       Order.init(), OrderGenerationRun.init(), OrderGenerationItem.init(),
     ]);
   });
@@ -53,7 +53,7 @@ integrationDescribe("order generation integration", () => {
     await Promise.all([
       Order.deleteMany({}), OrderGenerationItem.deleteMany({}), OrderGenerationRun.deleteMany({}),
       WalletTransaction.deleteMany({}), Wallet.deleteMany({}), Subscription.deleteMany({}), Product.deleteMany({}),
-      Settings.deleteMany({}), User.deleteMany({}),
+      BusinessCutoffEvent.deleteMany({}), SettingsRevision.deleteMany({}), Settings.deleteMany({}), User.deleteMany({}),
     ]);
   });
 
@@ -128,6 +128,12 @@ integrationDescribe("order generation integration", () => {
     const excludedItem = await OrderGenerationItem.findOne({ runId: first.run?._id, userId: excludedUser._id }).lean();
 
     expect(first.acquired).not.toBe(duplicate.acquired);
+    expect(first.run).toMatchObject({
+      businessDate: deliveryDate,
+      cutoffAt,
+      settingsRevision: 0,
+      settingsSnapshot: { subscriptionCutoff: "20:00", riderLockout: "07:00", timezone: "Asia/Kolkata" },
+    });
     expect((await Order.countDocuments({ deliveryDate }))).toBe(1);
     expect(order).toMatchObject({
       status: "scheduled",
