@@ -35,7 +35,7 @@ export const offerInput = z.object({
   ...offerFields,
   status: z.enum(OFFER_STATUSES).default("draft"),
   eligibilityAudience: z.enum(OFFER_ELIGIBILITY_AUDIENCES).default("all_customers"),
-}).superRefine((value, context) => {
+}).strict().superRefine((value, context) => {
   if (value.valueType === "percentage" && value.value > 100) {
     context.addIssue({ code: "custom", path: ["value"], message: "Percentage offer value cannot exceed 100" });
   }
@@ -46,7 +46,7 @@ export const offerInput = z.object({
 
 export const offerPatch = z.object({
   ...Object.fromEntries(Object.entries(offerFields).map(([key, schema]) => [key, schema.optional()])),
-}).refine((value) => Object.keys(value).length > 0, "At least one offer field is required");
+}).strict().refine((value) => Object.keys(value).length > 0, "At least one offer field is required");
 
 export const offerListQuery = z.object({
   status: z.enum(OFFER_STATUSES).optional(),

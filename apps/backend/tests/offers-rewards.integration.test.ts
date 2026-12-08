@@ -194,6 +194,24 @@ integrationDescribe("Offers and rewards index integration", () => {
     expect(await OfferCustomerUsage.findOne({ offerId: offer._id, userId: consumer._id }).lean()).toMatchObject({ usageCount: 1 });
   });
 
+  it("rolls back the usage increment when redemption creation fails inside the transaction", async () => {
+    const consumer = await createConsumer();
+    const offer = await createOffer();
+    const input = redemptionInput(offer._id, consumer._id);
+    const createFailure = new Error("forced redemption persistence failure");
+    const createSpy = jest.spyOn(OfferRedemption, "create").mockRejectedValueOnce(createFailure);
+
+    try {
+      await expect(inTransaction((session) => recordOfferRedemption(input, session))).rejects.toBe(createFailure);
+      expect(createSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      createSpy.mockRestore();
+    }
+
+    expect(await OfferCustomerUsage.findOne({ offerId: offer._id, userId: consumer._id }).lean()).toBeNull();
+    expect(await OfferRedemption.countDocuments({ offerId: offer._id, userId: consumer._id })).toBe(0);
+  });
+
   it("rejects a transaction replay with different offer or customer details", async () => {
     const consumer = await createConsumer();
     const otherConsumer = await createConsumer();
@@ -229,6 +247,37 @@ integrationDescribe("Offers and rewards index integration", () => {
 
     await expect(updateOffer(String(offer._id), { perCustomerUsageLimit: 1 }, String(offer.createdBy)))
       .rejects.toMatchObject({ statusCode: 409, code: "OFFER_USAGE_LIMIT_REACHED" });
+  });
+
+  it("serializes a redemption racing with an Admin usage-limit reduction", async () => {
+    const consumer = await createConsumer();
+    const offer = await createOffer({ perCustomerUsageLimit: 2 });
+    await inTransaction((session) => recordOfferRedemption(redemptionInput(offer._id, consumer._id), session));
+
+    const adminUpdate = updateOffer(String(offer._id), { perCustomerUsageLimit: 1 }, String(offer.createdBy));
+    const redemptionAttempt = inTransaction((session) => recordOfferRedemption(
+      redemptionInput(offer._id, consumer._id), session,
+    ));
+    const [updateResult, redemptionResult] = await Promise.allSettled([adminUpdate, redemptionAttempt]);
+
+    const committedOffer = await Offer.findById(offer._id).lean();
+    const usage = await OfferCustomerUsage.findOne({ offerId: offer._id, userId: consumer._id }).lean();
+    const redemptionCount = await OfferRedemption.countDocuments({ offerId: offer._id, userId: consumer._id });
+    expect(committedOffer).not.toBeNull();
+    expect(usage).not.toBeNull();
+    expect(usage!.usageCount).toBeLessThanOrEqual(committedOffer!.perCustomerUsageLimit);
+    expect(redemptionCount).toBe(usage!.usageCount);
+
+    if (committedOffer!.perCustomerUsageLimit === 1) {
+      expect(updateResult.status).toBe("fulfilled");
+      expect(redemptionResult.status).toBe("rejected");
+      expect(redemptionCount).toBe(1);
+    } else {
+      expect(committedOffer!.perCustomerUsageLimit).toBe(2);
+      expect(updateResult.status).toBe("rejected");
+      expect(redemptionResult.status).toBe("fulfilled");
+      expect(redemptionCount).toBe(2);
+    }
   });
 
   it("requires a subscription and no previously generated order for new-subscriber eligibility", async () => {

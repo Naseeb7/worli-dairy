@@ -64,11 +64,29 @@ describe("Admin Offer API", () => {
     expect(invalidCreate.body.error.code).toBe("VALIDATION_ERROR");
     expect(createOffer).not.toHaveBeenCalled();
 
+    for (const field of ["createdBy", "updatedBy", "redemptionSequence"]) {
+      const requestWithInternalField = await request(app).post("/api/v1/admin/offers")
+        .set("Authorization", tokenFor("admin-1"))
+        .send({ ...offerInput, [field]: "507f1f77bcf86cd799439011" });
+      expect(requestWithInternalField.status).toBe(400);
+      expect(requestWithInternalField.body.error.code).toBe("VALIDATION_ERROR");
+      expect(createOffer).not.toHaveBeenCalled();
+    }
+
     const emptyPatch = await request(app).patch(`/api/v1/admin/offers/${objectId}`)
       .set("Authorization", tokenFor("admin-1"))
       .send({});
     expect(emptyPatch.status).toBe(400);
     expect(updateOffer).not.toHaveBeenCalled();
+
+    for (const field of ["createdBy", "updatedBy", "redemptionSequence"]) {
+      const patchWithInternalField = await request(app).patch(`/api/v1/admin/offers/${objectId}`)
+        .set("Authorization", tokenFor("admin-1"))
+        .send({ [field]: "507f1f77bcf86cd799439011" });
+      expect(patchWithInternalField.status).toBe(400);
+      expect(patchWithInternalField.body.error.code).toBe("VALIDATION_ERROR");
+      expect(updateOffer).not.toHaveBeenCalled();
+    }
   });
 
   it("creates and edits offers through the standard response envelope", async () => {
