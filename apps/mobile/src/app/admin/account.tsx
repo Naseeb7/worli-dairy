@@ -1,5 +1,5 @@
-import { RolePlaceholder } from '@/components/role-placeholder';
+import { RoleAccountScreen } from '@/features/auth/role-account-screen';
 
 export default function AdminAccount() {
-  return <RolePlaceholder role="admin" title="Account" message="Your administrator account details will appear here." />;
+  return <RoleAccountScreen title="Admin account" />;
 }

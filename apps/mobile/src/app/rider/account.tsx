@@ -1,5 +1,5 @@
-import { RolePlaceholder } from '@/components/role-placeholder';
+import { RoleAccountScreen } from '@/features/auth/role-account-screen';
 
 export default function RiderAccount() {
-  return <RolePlaceholder role="rider" title="Account" message="Your rider profile will appear here when connected." />;
+  return <RoleAccountScreen title="Rider account" />;
 }

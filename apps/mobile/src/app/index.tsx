@@ -25,7 +25,7 @@ export default function RoleEntryScreen() {
       <View style={styles.intro}>
         <Text variant="caption" style={{ color: theme.primary, fontWeight: '700', letterSpacing: 1.2 }}>WORLI DAIRY</Text>
         <Text variant="title" style={{ color: theme.text }}>Choose your workspace</Text>
-        <Text style={{ color: theme.textSecondary }}>Role selection is a foundation placeholder until authentication is connected.</Text>
+        <Text style={{ color: theme.textSecondary }}>Choose your workspace to sign in.</Text>
       </View>
       <View style={styles.roles}>
         {USER_ROLES.map((role) => (
