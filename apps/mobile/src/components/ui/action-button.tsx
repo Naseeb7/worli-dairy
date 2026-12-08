@@ -1,0 +1,27 @@
+import type { ReactNode } from 'react';
+import { Pressable, StyleSheet, type PressableProps, type StyleProp, type ViewStyle } from 'react-native';
+
+import { Spacing } from '@/constants/theme';
+import { useTheme } from '@/hooks/use-theme';
+
+import { Text } from './text';
+
+type ActionButtonProps = Omit<PressableProps, 'children' | 'style'> & {
+  title: string;
+  children?: ReactNode;
+  style?: StyleProp<ViewStyle>;
+};
+
+export function ActionButton({ title, children, style, ...props }: ActionButtonProps) {
+  const theme = useTheme();
+  return (
+    <Pressable {...props} accessibilityRole="button" style={({ pressed }) => [styles.button, { backgroundColor: theme.primary, opacity: pressed ? 0.82 : 1 }, style]}>
+      {children ?? <Text style={styles.label}>{title}</Text>}
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  button: { minHeight: 52, justifyContent: 'center', alignItems: 'center', paddingHorizontal: Spacing.four, borderRadius: 14 },
+  label: { color: '#FFFFFF', fontWeight: '700' },
+});

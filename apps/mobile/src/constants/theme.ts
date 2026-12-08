@@ -3,28 +3,39 @@
  * There are many other ways to style your app. For example, [Nativewind](https://www.nativewind.dev/), [Tamagui](https://tamagui.dev/), [unistyles](https://unistyl.es/), etc.
  */
 
-import '@/global.css';
-
 import { Platform } from 'react-native';
 
 export const Colors = {
   light: {
-    text: '#000000',
-    background: '#ffffff',
-    backgroundElement: '#F0F0F3',
-    backgroundSelected: '#E0E1E6',
-    textSecondary: '#60646C',
+    text: '#17231D',
+    background: '#F7F8F5',
+    backgroundElement: '#FFFFFF',
+    backgroundSelected: '#E8EFE9',
+    textSecondary: '#66736A',
+    primary: '#176B45',
+    border: '#DDE4DE',
+    danger: '#B42318',
   },
   dark: {
-    text: '#ffffff',
-    background: '#000000',
-    backgroundElement: '#212225',
-    backgroundSelected: '#2E3135',
-    textSecondary: '#B0B4BA',
+    text: '#F2F7F3',
+    background: '#111914',
+    backgroundElement: '#1B261F',
+    backgroundSelected: '#29382F',
+    textSecondary: '#B1BDB4',
+    primary: '#73C99A',
+    border: '#34443A',
+    danger: '#FF8A80',
   },
 } as const;
 
-export type ThemeColor = keyof typeof Colors.light & keyof typeof Colors.dark;
+export type ThemeColor = keyof typeof Colors.light;
+
+export const Typography = {
+  title: { fontSize: 28, lineHeight: 34, fontWeight: '700' as const },
+  heading: { fontSize: 20, lineHeight: 26, fontWeight: '700' as const },
+  body: { fontSize: 16, lineHeight: 24, fontWeight: '400' as const },
+  caption: { fontSize: 13, lineHeight: 18, fontWeight: '400' as const },
+};
 
 export const Fonts = Platform.select({
   ios: {
@@ -59,6 +70,7 @@ export const Spacing = {
   four: 24,
   five: 32,
   six: 64,
+  seven: 48,
 } as const;
 
 export const BottomTabInset = Platform.select({ ios: 50, android: 80 }) ?? 0;
