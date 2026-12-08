@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { ActionButton } from '@/components/ui/action-button';
@@ -7,6 +8,7 @@ import { StatePanel } from '@/components/ui/state-panel';
 import { Text } from '@/components/ui/text';
 import { Spacing } from '@/constants/theme';
 import { useSession } from '@/features/auth/session-context';
+import { isUnauthorizedError } from '@/features/auth/api';
 import { formatRupees } from '@/features/consumer/format';
 import { getWallet, listWalletTransactions } from '@/features/consumer/api';
 import type { Wallet, WalletTransaction } from '@/features/consumer/types';
@@ -15,7 +17,7 @@ import { ConsumerSignInPrompt } from '@/components/consumer-sign-in-prompt';
 
 export default function ConsumerWalletScreen() {
   const theme = useTheme();
-  const { accessToken } = useSession();
+  const { accessToken, signOut } = useSession();
   const [wallet, setWallet] = useState<Wallet | null>(null);
   const [transactions, setTransactions] = useState<WalletTransaction[]>([]);
   const [error, setError] = useState('');
@@ -33,13 +35,16 @@ export default function ConsumerWalletScreen() {
       setWallet(balance);
       setTransactions(history);
     } catch (cause) {
+      if (isUnauthorizedError(cause)) signOut();
       setError(cause instanceof Error ? cause.message : 'Could not load wallet information.');
     } finally {
       setLoading(false);
     }
-  }, [accessToken]);
+  }, [accessToken, signOut]);
 
-  useEffect(() => { void load(); }, [load]);
+  useFocusEffect(useCallback(() => {
+    void load();
+  }, [load]));
 
   if (!accessToken) return <ConsumerSignInPrompt title="Wallet" />;
   if (loading) return <AppScreen><StatePanel kind="loading" title="Loading wallet" message="Getting your balance and history." /></AppScreen>;
@@ -53,14 +58,13 @@ export default function ConsumerWalletScreen() {
         <Text style={{ color: theme.textSecondary }}>Current balance</Text>
         <Text variant="title" style={{ color: theme.primary }}>{formatRupees(wallet.balancePaise)}</Text>
       </View>
-      <StatePanel title="Recharge pending integration" message="The current backend has no Consumer payment or wallet recharge endpoint." />
       <Text variant="heading">Transaction history</Text>
       {transactions.length === 0 ? (
         <StatePanel title="No transactions yet" message="Wallet transactions will appear here." />
       ) : transactions.map((transaction) => (
         <View key={transaction._id} style={[styles.transaction, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
           <View style={styles.transactionTitle}>
-            <Text variant="heading">{transaction.type === 'admin_credit' ? 'Credit' : 'Debit'}</Text>
+            <Text variant="heading">{transactionTypeLabel(transaction.type)}</Text>
             <Text style={{ color: transaction.balanceDeltaPaise >= 0 ? theme.primary : theme.danger, fontWeight: '700' }}>
               {transaction.balanceDeltaPaise >= 0 ? '+' : '−'}{formatRupees(Math.abs(transaction.balanceDeltaPaise))}
             </Text>
@@ -78,3 +82,11 @@ const styles = StyleSheet.create({
   transaction: { padding: Spacing.three, borderWidth: 1, borderRadius: 14, gap: Spacing.two },
   transactionTitle: { flexDirection: 'row', justifyContent: 'space-between', gap: Spacing.two },
 });
+
+function transactionTypeLabel(type: WalletTransaction['type']): string {
+  switch (type) {
+    case 'admin_credit': return 'Admin credit';
+    case 'admin_debit': return 'Admin debit';
+    case 'delivery_debit': return 'Delivery debit';
+  }
+}

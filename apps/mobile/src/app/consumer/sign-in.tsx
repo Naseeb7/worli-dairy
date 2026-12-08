@@ -1,5 +1,5 @@
 import { usePathname, useRouter } from 'expo-router';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { StyleSheet, TextInput, View } from 'react-native';
 
 import { ActionButton } from '@/components/ui/action-button';
@@ -22,8 +22,11 @@ export default function ConsumerSignInScreen() {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
 
   async function handleRequestOtp() {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setError('');
     setMessage('');
     setBusy(true);
@@ -33,11 +36,14 @@ export default function ConsumerSignInScreen() {
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not request a code. Try again.');
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
 
   async function handleSignIn() {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setError('');
     setBusy(true);
     try {
@@ -46,6 +52,7 @@ export default function ConsumerSignInScreen() {
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not sign in. Try again.');
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }

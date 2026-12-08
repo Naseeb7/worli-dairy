@@ -5,14 +5,14 @@ import { useTheme } from '@/hooks/use-theme';
 
 import { Text } from './text';
 
-type StatePanelProps = { title: string; message: string; kind?: 'loading' | 'error' | 'empty' };
+type StatePanelProps = { title: string; message: string; kind?: 'loading' | 'error' | 'empty' | 'success' };
 
 export function StatePanel({ title, message, kind = 'empty' }: StatePanelProps) {
   const theme = useTheme();
   return (
     <View accessibilityLiveRegion="polite" style={[styles.panel, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
       {kind === 'loading' && <ActivityIndicator color={theme.primary} />}
-      <Text variant="heading" style={{ color: kind === 'error' ? theme.danger : theme.text }}>{title}</Text>
+      <Text variant="heading" style={{ color: kind === 'error' ? theme.danger : kind === 'success' ? theme.primary : theme.text }}>{title}</Text>
       <Text style={{ color: theme.textSecondary, textAlign: 'center' }}>{message}</Text>
     </View>
   );

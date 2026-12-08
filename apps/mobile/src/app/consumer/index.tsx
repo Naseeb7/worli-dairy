@@ -1,5 +1,5 @@
-import { Link } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+import { Link, useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { ActionButton } from '@/components/ui/action-button';
@@ -8,6 +8,7 @@ import { StatePanel } from '@/components/ui/state-panel';
 import { Text } from '@/components/ui/text';
 import { Spacing } from '@/constants/theme';
 import { useSession } from '@/features/auth/session-context';
+import { isUnauthorizedError } from '@/features/auth/api';
 import { FREQUENCY_LABELS, formatRupees } from '@/features/consumer/format';
 import { getWallet, listProducts, listSubscriptions } from '@/features/consumer/api';
 import type { Product, Subscription, Wallet } from '@/features/consumer/types';
@@ -18,7 +19,7 @@ type HomeData = { wallet: Wallet; subscriptions: Subscription[]; products: Produ
 
 export default function ConsumerHome() {
   const theme = useTheme();
-  const { accessToken } = useSession();
+  const { accessToken, signOut } = useSession();
   const [data, setData] = useState<HomeData | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -35,13 +36,16 @@ export default function ConsumerHome() {
       ]);
       setData({ wallet, subscriptions, products });
     } catch (cause) {
+      if (isUnauthorizedError(cause)) signOut();
       setError(cause instanceof Error ? cause.message : 'Could not load your overview.');
     } finally {
       setLoading(false);
     }
-  }, [accessToken]);
+  }, [accessToken, signOut]);
 
-  useEffect(() => { void load(); }, [load]);
+  useFocusEffect(useCallback(() => {
+    void load();
+  }, [load]));
 
   if (!accessToken) return <ConsumerSignInScreen />;
   if (loading) return <AppScreen><StatePanel kind="loading" title="Loading your home" message="Getting your wallet and subscriptions." /></AppScreen>;
@@ -62,9 +66,6 @@ export default function ConsumerHome() {
       <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
         <Text variant="heading">Wallet balance</Text>
         <Text variant="title" style={{ color: theme.primary }}>{formatRupees(data.wallet.balancePaise)}</Text>
-        {data.wallet.balancePaise === 0 ? (
-          <Text style={{ color: theme.danger }}>Your wallet has no balance. Recharge is not available in the current Consumer API.</Text>
-        ) : null}
         <Link href="/consumer/wallet" asChild>
           <ActionButton title="View wallet" style={StyleSheet.flatten(styles.secondaryButton)} />
         </Link>
@@ -86,13 +87,6 @@ export default function ConsumerHome() {
         <Link href="/consumer/subscriptions" asChild>
           <ActionButton title="View subscriptions" style={StyleSheet.flatten(styles.secondaryButton)} />
         </Link>
-      </View>
-
-      <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
-        <Text variant="heading">Next delivery</Text>
-        <Text style={{ color: theme.textSecondary }}>
-          Delivery details are pending integration because the Consumer API does not provide an order or next-delivery endpoint.
-        </Text>
       </View>
 
       <Text variant="heading">Key actions</Text>

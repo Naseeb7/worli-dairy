@@ -1,5 +1,5 @@
-import { Link } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+import { Link, useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { ActionButton } from '@/components/ui/action-button';
@@ -13,10 +13,11 @@ import { FREQUENCY_LABELS } from '@/features/consumer/format';
 import type { Product, Subscription } from '@/features/consumer/types';
 import { useTheme } from '@/hooks/use-theme';
 import { ConsumerSignInPrompt } from '@/components/consumer-sign-in-prompt';
+import { isUnauthorizedError } from '@/features/auth/api';
 
 export default function ConsumerSubscriptionsScreen() {
   const theme = useTheme();
-  const { accessToken } = useSession();
+  const { accessToken, signOut } = useSession();
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [error, setError] = useState('');
@@ -34,31 +35,32 @@ export default function ConsumerSubscriptionsScreen() {
       setSubscriptions(subscriptionList);
       setProducts(productList);
     } catch (cause) {
+      if (isUnauthorizedError(cause)) signOut();
       setError(cause instanceof Error ? cause.message : 'Could not load subscriptions.');
     } finally {
       setLoading(false);
     }
-  }, [accessToken]);
+  }, [accessToken, signOut]);
 
-  useEffect(() => { void load(); }, [load]);
+  useFocusEffect(useCallback(() => {
+    void load();
+  }, [load]));
 
   if (!accessToken) return <ConsumerSignInPrompt title="Subscriptions" />;
   if (loading) return <AppScreen><StatePanel kind="loading" title="Loading subscriptions" message="Getting your subscriptions." /></AppScreen>;
   if (error) return <AppScreen><Text variant="title">Subscriptions</Text><StatePanel kind="error" title="Subscriptions could not load" message={error} /><ActionButton onPress={() => void load()} title="Try again" /></AppScreen>;
 
   const productById = new Map(products.map((product) => [product._id, product]));
-  const activeSubscriptions = subscriptions.filter((subscription) => subscription.status === 'active');
-
   return (
     <AppScreen>
       <View style={styles.header}>
         <Text variant="title">Subscriptions</Text>
-        <Text style={{ color: theme.textSecondary }}>Your active dairy plans</Text>
+        <Text style={{ color: theme.textSecondary }}>All current and past plans</Text>
       </View>
       <Link href="/consumer/create-subscription" asChild><ActionButton title="Create subscription" /></Link>
-      {activeSubscriptions.length === 0 ? (
-        <StatePanel title="No active subscriptions" message="Browse the catalogue and create your first subscription." />
-      ) : activeSubscriptions.map((subscription) => {
+      {subscriptions.length === 0 ? (
+        <StatePanel title="No subscriptions yet" message="Browse the catalogue and create your first subscription." />
+      ) : subscriptions.map((subscription) => {
         const product = productById.get(subscription.productId);
         return (
           <Link key={subscription._id} href={{ pathname: '/consumer/subscription/[id]', params: { id: subscription._id } }} asChild>
@@ -66,6 +68,7 @@ export default function ConsumerSubscriptionsScreen() {
               <View style={styles.cardContent}>
                 <Text variant="heading">{product?.name ?? 'Product'}</Text>
                 <Text style={{ color: theme.textSecondary }}>{subscription.quantity} · {FREQUENCY_LABELS[subscription.frequency]}</Text>
+                <Text style={{ color: theme.textSecondary }}>Status: {subscription.status.replace('_', ' ')}</Text>
                 <Text style={{ color: theme.textSecondary }}>Starts {subscription.startDate}</Text>
                 <Text style={{ color: theme.primary, fontWeight: '700' }}>View details</Text>
               </View>

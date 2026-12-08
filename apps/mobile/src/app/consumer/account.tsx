@@ -3,7 +3,6 @@ import { StyleSheet, View } from 'react-native';
 
 import { ActionButton } from '@/components/ui/action-button';
 import { AppScreen } from '@/components/ui/app-screen';
-import { StatePanel } from '@/components/ui/state-panel';
 import { Text } from '@/components/ui/text';
 import { Spacing } from '@/constants/theme';
 import { useSession } from '@/features/auth/session-context';
@@ -32,7 +31,6 @@ export default function ConsumerAccountScreen() {
         <Text variant="heading">{user.name}</Text>
         <Text>{user.phone}</Text>
       </View>
-      <StatePanel title="Delivery instructions pending integration" message="The current user profile and API do not include delivery instructions." />
       <ActionButton title="Sign out" onPress={handleSignOut} />
     </AppScreen>
   );
