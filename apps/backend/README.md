@@ -9,3 +9,7 @@ All demo accounts use the fixed assignment OTP `123456`:
 - Consumers: `9000000001` through `9000000020`
 
 The seeded product catalog contains six products. Settings default to a 20:00 subscription cutoff, 07:00 rider lockout and `Asia/Kolkata` timezone. Set `JWT_SECRET` to a private random string of at least 32 characters before starting the API.
+
+Set `ORDER_GENERATION_SECRET` to a separate private random string of at least 32 characters. The external scheduler calls `POST /api/v1/internal/order-generation` with that value in `x-order-generation-secret`. Keep this backend secret out of mobile code. Admins can inspect generation runs, retry failed runs, list orders by delivery date and cancel scheduled orders through the Admin API.
+
+MongoDB must run as a replica set for transactional wallet and order operations. For local single-node development, initialize a replica set named `rs0` and use the replica-set URI shown in `.env.example`.

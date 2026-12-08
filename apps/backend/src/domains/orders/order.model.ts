@@ -1,4 +1,5 @@
 import mongoose, { type InferSchemaType } from "mongoose";
+import { ORDER_STATUSES } from "@worli-dairy/shared";
 
 export const orderLineSchema = new mongoose.Schema({
   subscriptionId: { type: mongoose.Schema.Types.ObjectId, ref: "Subscription", required: true },
@@ -18,7 +19,7 @@ const orderSchema = new mongoose.Schema({
   generationRunId: { type: mongoose.Schema.Types.ObjectId, ref: "OrderGenerationRun", required: true },
   items: { type: [orderLineSchema], required: true, validate: (items: unknown[]) => items.length > 0 },
   totalAmountPaise: { type: Number, required: true, min: 1, validate: Number.isSafeInteger },
-  status: { type: String, enum: ["scheduled", "cancelled"], default: "scheduled", required: true },
+  status: { type: String, enum: [...ORDER_STATUSES], default: "scheduled", required: true },
   cancelledAt: { type: Date },
   cancelledBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
 }, { timestamps: true });

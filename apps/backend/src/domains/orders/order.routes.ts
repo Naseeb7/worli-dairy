@@ -1,0 +1,60 @@
+import { Router } from "express";
+import { z } from "zod";
+import { API_ERROR_CODES } from "@worli-dairy/shared";
+import { authenticate, authorizeRole } from "../../middleware/authenticate";
+import { authenticateOrderGenerationTrigger } from "../../middleware/authenticate-order-generation";
+import { AppError } from "../../middleware/error-handler";
+import { getValidated, validateRequest } from "../../middleware/validate-request";
+import { sendSuccess } from "../../utils/api-response";
+import { generateOrders, retryFailedOrderGeneration } from "./order-generation.service";
+import { cancelScheduledOrder, getOrderGenerationRun, listOrdersForDate } from "./order-operations.service";
+
+const schedulerRouter = Router();
+const adminRouter = Router();
+const objectId = z.string().regex(/^[a-f\d]{24}$/i);
+const businessDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => {
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+});
+const runParams = z.object({ params: z.object({ runId: objectId }) });
+const orderParams = z.object({ params: z.object({ orderId: objectId }) });
+const ordersQuery = z.object({ query: z.object({ deliveryDate: businessDate }) });
+
+function publicGenerationResult(result: Awaited<ReturnType<typeof generateOrders>>) {
+  const run = result.run as Record<string, unknown> | null;
+  return {
+    acquired: result.acquired,
+    run: run ? {
+      id: String(run._id), businessDate: run.businessDate, cutoffAt: run.cutoffAt,
+      status: run.status, attemptCount: run.attemptCount, retryCycle: run.retryCycle,
+      completedAt: run.completedAt, failureSummary: run.failureSummary,
+    } : null,
+  };
+}
+
+schedulerRouter.post("/order-generation", authenticateOrderGenerationTrigger, async (_req, res) => {
+  sendSuccess(res, publicGenerationResult(await generateOrders()));
+});
+
+adminRouter.use(authenticate, authorizeRole("admin"));
+adminRouter.get("/order-generation-runs/:runId", validateRequest(runParams), async (req, res) => {
+  const { params } = getValidated<z.infer<typeof runParams>>(req);
+  sendSuccess(res, await getOrderGenerationRun(params.runId));
+});
+adminRouter.post("/order-generation-runs/:runId/retry", validateRequest(runParams), async (req, res) => {
+  const { params } = getValidated<z.infer<typeof runParams>>(req);
+  const result = await retryFailedOrderGeneration(params.runId);
+  sendSuccess(res, publicGenerationResult(result));
+});
+adminRouter.get("/orders", validateRequest(ordersQuery), async (req, res) => {
+  const { query } = getValidated<z.infer<typeof ordersQuery>>(req);
+  sendSuccess(res, { orders: await listOrdersForDate(query.deliveryDate) });
+});
+adminRouter.post("/orders/:orderId/cancel", validateRequest(orderParams), async (req, res) => {
+  const { params } = getValidated<z.infer<typeof orderParams>>(req);
+  if (!req.user) throw new AppError(401, API_ERROR_CODES.UNAUTHENTICATED, "Authentication is required");
+  sendSuccess(res, await cancelScheduledOrder(params.orderId, req.user.id));
+});
+
+export const schedulerOrderRoutes = schedulerRouter;
+export const adminOrderRoutes = adminRouter;

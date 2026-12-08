@@ -1,0 +1,53 @@
+import mongoose from "mongoose";
+import { API_ERROR_CODES } from "@worli-dairy/shared";
+import { AppError } from "../../middleware/error-handler";
+import { Order } from "./order.model";
+import { OrderGenerationItem, OrderGenerationRun } from "./order-generation.model";
+
+export async function getOrderGenerationRun(runId: string) {
+  if (!mongoose.isValidObjectId(runId)) {
+    throw new AppError(404, API_ERROR_CODES.GENERATION_RUN_NOT_FOUND, "Order generation run not found");
+  }
+  const run = await OrderGenerationRun.findById(runId).select("businessDate cutoffAt status attemptCount retryCycle lastAttemptAt completedAt failureSummary createdAt updatedAt").lean();
+  if (!run) throw new AppError(404, API_ERROR_CODES.GENERATION_RUN_NOT_FOUND, "Order generation run not found");
+  const items = await OrderGenerationItem.find({ runId }).select("userId status walletBalancePaiseAtCutoff walletEligibleAtCutoff orderId subscriptionResults failureSummary completedAt").sort({ userId: 1 }).lean();
+  return { run, items };
+}
+
+export async function listOrdersForDate(deliveryDate: string) {
+  const orders = await Order.find({ deliveryDate }).sort({ userId: 1 }).lean();
+  return orders.map((order) => ({
+    id: String(order._id),
+    userId: String(order.userId),
+    deliveryDate: order.deliveryDate,
+    items: order.items.map((item: any) => ({
+      subscriptionId: String(item.subscriptionId),
+      productId: String(item.productId),
+      productName: item.productName,
+      productQuantity: item.productQuantity,
+      productUnit: item.productUnit,
+      subscriptionQuantity: item.subscriptionQuantity,
+      unitPricePaise: item.unitPricePaise,
+      lineTotalPaise: item.lineTotalPaise,
+    })),
+    totalAmountPaise: order.totalAmountPaise,
+    status: order.status,
+    ...(order.cancelledAt ? { cancelledAt: order.cancelledAt.toISOString() } : {}),
+    ...(order.cancelledBy ? { cancelledBy: String(order.cancelledBy) } : {}),
+  }));
+}
+
+export async function cancelScheduledOrder(orderId: string, adminId: string) {
+  if (!mongoose.isValidObjectId(orderId)) {
+    throw new AppError(404, API_ERROR_CODES.ORDER_NOT_FOUND, "Order not found");
+  }
+  const order = await Order.findOneAndUpdate(
+    { _id: orderId, status: "scheduled" },
+    { $set: { status: "cancelled", cancelledAt: new Date(), cancelledBy: adminId } },
+    { returnDocument: "after", runValidators: true },
+  ).lean();
+  if (order) return order;
+  const exists = await Order.exists({ _id: orderId });
+  if (!exists) throw new AppError(404, API_ERROR_CODES.ORDER_NOT_FOUND, "Order not found");
+  throw new AppError(409, API_ERROR_CODES.ORDER_NOT_CANCELLABLE, "Only scheduled orders can be cancelled");
+}

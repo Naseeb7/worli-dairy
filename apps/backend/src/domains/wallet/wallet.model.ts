@@ -1,11 +1,12 @@
 import mongoose, { type InferSchemaType } from "mongoose";
+import { WALLET_TRANSACTION_TYPES } from "@worli-dairy/shared";
 
 const walletSchema = new mongoose.Schema({
   userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, unique: true },
   balancePaise: { type: Number, required: true, default: 0, validate: Number.isSafeInteger },
 }, { timestamps: true });
 
-export const walletTransactionTypes = ["admin_credit", "admin_debit"] as const;
+export const walletTransactionTypes = WALLET_TRANSACTION_TYPES;
 
 const walletTransactionSchema = new mongoose.Schema({
   userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },

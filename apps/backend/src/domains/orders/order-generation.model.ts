@@ -1,10 +1,11 @@
 import mongoose, { type InferSchemaType } from "mongoose";
+import { ORDER_GENERATION_RUN_STATUSES } from "@worli-dairy/shared";
 import { orderLineSchema } from "./order.model";
 
 const generationRunSchema = new mongoose.Schema({
   businessDate: { type: String, required: true, match: /^\d{4}-\d{2}-\d{2}$/ },
   cutoffAt: { type: Date, required: true },
-  status: { type: String, enum: ["running", "completed", "failed_requires_admin_attention"], required: true, default: "running" },
+  status: { type: String, enum: [...ORDER_GENERATION_RUN_STATUSES], required: true, default: "running" },
   attemptCount: { type: Number, required: true, default: 0, min: 0, validate: Number.isSafeInteger },
   attemptsInCycle: { type: Number, required: true, default: 0, min: 0, validate: Number.isSafeInteger },
   retryCycle: { type: Number, required: true, default: 0, min: 0, validate: Number.isSafeInteger },
