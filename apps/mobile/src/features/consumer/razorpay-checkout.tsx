@@ -1,0 +1,68 @@
+import { WebView, type WebViewMessageEvent } from 'react-native-webview';
+
+export type RazorpayCheckoutResult = {
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
+};
+
+export function RazorpayCheckout({
+  amountPaise,
+  keyId,
+  orderId,
+  onResult,
+  onDismiss,
+  onFailure,
+}: {
+  amountPaise: number;
+  keyId: string;
+  orderId: string;
+  onResult: (result: RazorpayCheckoutResult) => void;
+  onDismiss: () => void;
+  onFailure: (description?: string) => void;
+}) {
+  const amount = JSON.stringify(amountPaise);
+  const key = JSON.stringify(keyId);
+  const order = JSON.stringify(orderId);
+  const html = `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><script src="https://checkout.razorpay.com/v1/checkout.js"></script><script>
+    const options = { key: ${key}, order_id: ${order}, amount: ${amount}, currency: 'INR', name: 'Worli Dairy', description: 'Wallet recharge',
+      handler: function (response) { window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'success', response })); },
+      modal: { ondismiss: function () { window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'dismissed' })); } } };
+    const checkout = new Razorpay(options);
+    checkout.on('payment.failed', function (response) { window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'failed', description: response.error && response.error.description })); });
+    checkout.open();
+  </script></body></html>`;
+
+  function handleMessage(event: WebViewMessageEvent) {
+    try {
+      const message: unknown = JSON.parse(event.nativeEvent.data);
+      if (!isRecord(message)) return;
+      if (message.type === 'dismissed') {
+        onDismiss();
+        return;
+      }
+      if (message.type === 'failed') {
+        onFailure(typeof message.description === 'string' ? message.description : undefined);
+        return;
+      }
+      if (message.type !== 'success' || !isRecord(message.response)) return;
+      const result = message.response;
+      if (result.razorpay_order_id !== orderId
+        || typeof result.razorpay_payment_id !== 'string'
+        || typeof result.razorpay_signature !== 'string') return;
+      onResult({
+        razorpay_order_id: result.razorpay_order_id,
+        razorpay_payment_id: result.razorpay_payment_id,
+        razorpay_signature: result.razorpay_signature,
+      });
+    } catch {
+      // Malformed checkout messages are ignored. The server remains authoritative.
+    }
+  }
+
+  return <WebView source={{ html }} javaScriptEnabled originWhitelist={['*']} onMessage={handleMessage} />;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
