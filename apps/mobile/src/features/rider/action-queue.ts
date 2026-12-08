@@ -1,6 +1,7 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 import type {
   DeliveryActionStatus,
+  DeliveryGpsEvidence,
   DeliveryStopContract,
   RiderDeliveryActionRequestContract,
   RiderDeliveryActionResultContract,
@@ -17,6 +18,7 @@ export type RiderActionQueueEntry = {
   createdAt: string;
   attemptCount: number;
   lastError: string | null;
+  lastErrorCode: string | null;
   serverActionStatus: DeliveryActionStatus | null;
   result: RiderDeliveryActionResultContract | null;
 };
@@ -30,6 +32,7 @@ type RiderActionQueueRow = {
   created_at: string;
   attempt_count: number;
   last_error: string | null;
+  last_error_code: string | null;
   server_action_status: DeliveryActionStatus | null;
   result_json: string | null;
 };
@@ -57,12 +60,17 @@ export class RiderActionQueueRepository {
         created_at TEXT NOT NULL,
         attempt_count INTEGER NOT NULL DEFAULT 0,
         last_error TEXT,
+        last_error_code TEXT,
         server_action_status TEXT,
         result_json TEXT
       );
       CREATE INDEX IF NOT EXISTS rider_delivery_actions_rider_state
         ON rider_delivery_actions (rider_id, state, created_at);
     `);
+    const columns = await this.database.getAllAsync<{ name: string }>('PRAGMA table_info(rider_delivery_actions)');
+    if (!columns.some((column) => column.name === 'last_error_code')) {
+      await this.database.execAsync('ALTER TABLE rider_delivery_actions ADD COLUMN last_error_code TEXT');
+    }
   }
 
   async enqueue(
@@ -107,6 +115,7 @@ export class RiderActionQueueRepository {
       createdAt,
       attemptCount: 0,
       lastError: null,
+      lastErrorCode: null,
       serverActionStatus: null,
       result: null,
     };
@@ -123,7 +132,7 @@ export class RiderActionQueueRepository {
   async markAttempted(orderId: string): Promise<void> {
     await this.database.runAsync(
       `UPDATE rider_delivery_actions
-       SET attempt_count = attempt_count + 1, last_error = NULL
+       SET attempt_count = attempt_count + 1, last_error = NULL, last_error_code = NULL
        WHERE order_id = ? AND state = 'queued'`,
       orderId,
     );
@@ -131,18 +140,27 @@ export class RiderActionQueueRepository {
 
   async keepQueued(orderId: string, error: string): Promise<void> {
     await this.database.runAsync(
-      `UPDATE rider_delivery_actions SET state = 'queued', last_error = ?
+      `UPDATE rider_delivery_actions SET state = 'queued', last_error = ?, last_error_code = NULL
        WHERE order_id = ? AND state = 'queued'`,
       error,
       orderId,
     );
   }
 
-  async markNeedsAttention(orderId: string, error: string): Promise<void> {
+  async markNeedsAttention(orderId: string, error: string, code: string | null = null): Promise<void> {
     await this.database.runAsync(
-      `UPDATE rider_delivery_actions SET state = 'needs_attention', last_error = ?
+      `UPDATE rider_delivery_actions SET state = 'needs_attention', last_error = ?, last_error_code = ?
        WHERE order_id = ? AND state != 'acknowledged'`,
       error,
+      code,
+      orderId,
+    );
+  }
+
+  async requeueNeedsAttention(orderId: string): Promise<void> {
+    await this.database.runAsync(
+      `UPDATE rider_delivery_actions SET state = 'queued', last_error = NULL, last_error_code = NULL
+       WHERE order_id = ? AND state = 'needs_attention'`,
       orderId,
     );
   }
@@ -150,7 +168,7 @@ export class RiderActionQueueRepository {
   async acknowledge(orderId: string, result: RiderDeliveryActionResultContract): Promise<void> {
     await this.database.runAsync(
       `UPDATE rider_delivery_actions
-       SET state = 'acknowledged', server_action_status = ?, result_json = ?, last_error = NULL
+       SET state = 'acknowledged', server_action_status = ?, result_json = ?, last_error = NULL, last_error_code = NULL
        WHERE order_id = ?`,
       result.action.status,
       JSON.stringify(result),
@@ -162,14 +180,34 @@ export class RiderActionQueueRepository {
     await this.database.runAsync('DELETE FROM rider_delivery_actions WHERE order_id = ?', orderId);
   }
 
-  async reconcile(riderId: string, stops: readonly DeliveryStopContract[]): Promise<void> {
+  async reconcile(
+    riderId: string,
+    stops: readonly DeliveryStopContract[],
+    options: { requeueConflictedStops?: boolean } = {},
+  ): Promise<void> {
     const stopByOrderId = new Map(stops.map((stop) => [stop.orderId, stop]));
     const entries = await this.listForRider(riderId);
 
     for (const entry of entries) {
-      if (entry.state !== 'acknowledged' || !entry.result) continue;
       const stop = stopByOrderId.get(entry.orderId);
-      if (stop && isAcknowledgedActionResolved(entry, stop)) await this.remove(entry.orderId);
+      if (!stop) continue;
+      if (entry.state === 'acknowledged' && entry.result && isAcknowledgedActionResolved(entry, stop)) {
+        await this.remove(entry.orderId);
+      } else if (entry.state === 'needs_attention'
+        && entry.lastErrorCode === 'DELIVERY_ACTION_CONFLICT'
+        && options.requeueConflictedStops !== false) {
+        // The exact idempotency key is the safe probe. The next POST either replays the action
+        // already recorded for this payload or returns another conflict without duplicating it.
+        await this.requeueNeedsAttention(entry.orderId);
+      } else if (entry.state === 'needs_attention'
+        && entry.lastErrorCode === 'DELIVERY_ACTION_CONFLICT'
+        && options.requeueConflictedStops === false) {
+        await this.markNeedsAttention(
+          entry.orderId,
+          'The backend stop response does not identify this action. The saved action remains unresolved and was not marked successful.',
+          entry.lastErrorCode,
+        );
+      }
     }
   }
 }
@@ -180,11 +218,27 @@ export function isAcknowledgedActionResolved(
 ): boolean {
   if (entry.state !== 'acknowledged' || !entry.result) return false;
 
-  if (entry.result.action.status === 'pending_review') {
-    return stop.deliveryStatus === 'delivered' || stop.deliveryStatus === 'not_delivered';
+  const action = entry.result.action;
+  const request = entry.request;
+  if (action.orderId !== entry.orderId
+    || action.riderId !== entry.riderId
+    || action.outcome !== request.outcome
+    || action.reason !== (request.outcome === 'not_delivered' ? request.reason : undefined)
+    || action.deviceTimestamp !== request.deviceTimestamp
+    || !sameGps(action.gps, request.gps)) return false;
+
+  if (action.status === 'pending_review' || action.status === 'approved' || action.status === 'rejected') {
+    return (stop.deliveryStatus === 'delivered' || stop.deliveryStatus === 'not_delivered')
+      && (action.status === 'pending_review' || action.reviewDecision !== undefined);
   }
 
-  return stop.deliveryStatus === entry.result.action.outcome;
+  return stop.deliveryStatus === action.outcome;
+}
+
+function sameGps(left: DeliveryGpsEvidence | undefined, right: DeliveryGpsEvidence | undefined): boolean {
+  return left?.latitude === right?.latitude
+    && left?.longitude === right?.longitude
+    && left?.accuracyMeters === right?.accuracyMeters;
 }
 
 function rowToEntry(row: RiderActionQueueRow): RiderActionQueueEntry {
@@ -201,6 +255,7 @@ function rowToEntry(row: RiderActionQueueRow): RiderActionQueueEntry {
     createdAt: row.created_at,
     attemptCount: row.attempt_count,
     lastError: row.last_error,
+    lastErrorCode: row.last_error_code,
     serverActionStatus: row.server_action_status,
     result: row.result_json ? JSON.parse(row.result_json) as RiderDeliveryActionResultContract : null,
   };

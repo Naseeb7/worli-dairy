@@ -37,14 +37,20 @@ export default function RiderDeliveries() {
     }
   }, [user]);
 
-  const refresh = useCallback(async (isPull = false, sync = true, quiet = false) => {
+  const refresh = useCallback(async (isPull = false, sync = true, quiet = false, recoverNeedsAttention = false) => {
     if (!accessToken || !user) return;
     setError(null);
     if (isPull) setRefreshing(true); else if (!quiet) setLoading(true);
     try {
       const repository = await getRiderActionQueue();
       if (sync) {
-        const result = await synchronizeRiderActions(repository, user.id, (orderId, request) => submitDeliveryAction(accessToken, orderId, request));
+        const result = await synchronizeRiderActions(
+          repository,
+          user.id,
+          (orderId, request) => submitDeliveryAction(accessToken, orderId, request),
+          () => listTodayDeliveries(accessToken),
+          recoverNeedsAttention,
+        );
         if (result.unauthorized) {
           await loadQueue();
           signOut();
@@ -52,7 +58,7 @@ export default function RiderDeliveries() {
         }
       }
       const nextStops = await listTodayDeliveries(accessToken);
-      await repository.reconcile(user.id, nextStops);
+      await repository.reconcile(user.id, nextStops, { requeueConflictedStops: false });
       setStops(nextStops);
       setFeedback(null);
     } catch (cause) {
@@ -137,6 +143,7 @@ export default function RiderDeliveries() {
               </Text>
             </View>
             {entry.state === 'queued' ? <ActionButton title="Retry sync" onPress={() => void refresh(true)} /> : null}
+            {entry.state === 'needs_attention' ? <ActionButton title="Check backend state" onPress={() => void refresh(true, true, false, true)} /> : null}
           </View>)}
         </View> : null}
         {stops.length === 0 && !error ? <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}><Text>No deliveries were assigned for today.</Text></View> : null}

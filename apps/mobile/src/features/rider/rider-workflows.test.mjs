@@ -45,11 +45,22 @@ const deliveredRequest = (key = 'key-one') => ({
   gps: { latitude: 19.076, longitude: 72.8777, accuracyMeters: 8 },
 });
 
-function result(status = 'accepted', outcome = 'delivered') {
-  return { replayed: false, action: {
+function result(status = 'accepted', outcome = 'delivered', replayed = false) {
+  return { replayed, action: {
     id: 'action-1', orderId: 'order-1', source: 'rider', riderId: 'rider-1', outcome,
+    ...(outcome === 'delivered' ? {
+      deviceTimestamp: '2026-12-08T05:30:00.000Z',
+      gps: { latitude: 19.076, longitude: 72.8777, accuracyMeters: 8 },
+    } : {}),
     status, serverReceivedAt: '2026-12-08T05:31:00.000Z',
   } };
+}
+
+function httpError(status, code, message = 'request failed') {
+  const error = new Error(message);
+  error.status = status;
+  error.response = { error: { code, message } };
+  return error;
 }
 
 function stop(status = 'open') {
@@ -118,6 +129,136 @@ test('retry uses the persisted request and key; acknowledgement is never resent'
   assert.deepEqual(seen, [request, request]);
 });
 
+test('overlapping sync requests share one in-flight submission', async (t) => {
+  const { RiderActionQueueRepository } = await importTypeScript('./action-queue.ts');
+  const { synchronizeRiderActions } = await importTypeScript('./queue-sync.ts');
+  const temp = createTempDb(t);
+  const db = openQueueDatabase(temp.file);
+  t.after(() => { db.database.close(); temp.cleanup(); });
+  const repository = new RiderActionQueueRepository(db.adapter);
+  await repository.initialize();
+  await repository.enqueue('rider-overlap', 'order-1', deliveredRequest());
+  let release;
+  const waiting = new Promise((resolve) => { release = resolve; });
+  let sends = 0;
+  const send = async () => { sends += 1; await waiting; return result(); };
+  const first = synchronizeRiderActions(repository, 'rider-overlap', send);
+  const second = synchronizeRiderActions(repository, 'rider-overlap', send);
+  release();
+  await Promise.all([first, second]);
+  assert.equal(sends, 1);
+});
+
+test('409 delivery conflict reconciles first and retries idempotently when the backend still reports open', async (t) => {
+  const { RiderActionQueueRepository } = await importTypeScript('./action-queue.ts');
+  const { synchronizeRiderActions } = await importTypeScript('./queue-sync.ts');
+  const temp = createTempDb(t);
+  const db = openQueueDatabase(temp.file);
+  t.after(() => { db.database.close(); temp.cleanup(); });
+  const repository = new RiderActionQueueRepository(db.adapter);
+  await repository.initialize();
+  const request = deliveredRequest('stable-conflict-key');
+  await repository.enqueue('rider-1', 'order-1', request);
+  const sequence = [];
+  let sends = 0;
+  const synced = await synchronizeRiderActions(
+    repository,
+    'rider-1',
+    async (_orderId, payload) => {
+      sequence.push(`send:${JSON.stringify(payload)}`);
+      sends += 1;
+      if (sends === 1) throw httpError(409, 'DELIVERY_ACTION_CONFLICT');
+      return result();
+    },
+    async () => { sequence.push('fetch-today'); return [stop('open')]; },
+  );
+  assert.equal(synced.acknowledged, 1);
+  assert.equal(sends, 2);
+  assert.equal(sequence[1], 'fetch-today');
+  assert.equal(sequence[2], `send:${JSON.stringify(request)}`);
+});
+
+test('matching terminal stop status is never treated as success without an action result', async (t) => {
+  const { RiderActionQueueRepository } = await importTypeScript('./action-queue.ts');
+  const temp = createTempDb(t);
+  const db = openQueueDatabase(temp.file);
+  t.after(() => { db.database.close(); temp.cleanup(); });
+  const repository = new RiderActionQueueRepository(db.adapter);
+  await repository.initialize();
+  await repository.enqueue('rider-1', 'order-1', deliveredRequest());
+  await repository.markNeedsAttention('order-1', 'conflict', 'DELIVERY_ACTION_CONFLICT');
+  await repository.reconcile('rider-1', [stop('delivered')], { requeueConflictedStops: false });
+  const [entry] = await repository.listForRider('rider-1');
+  assert.equal(entry.state, 'needs_attention');
+  assert.match(entry.lastError, /does not identify this action/);
+});
+
+test('needs-attention recovery fetches state first and retries exact payload/key to obtain authoritative replay', async (t) => {
+  const { RiderActionQueueRepository } = await importTypeScript('./action-queue.ts');
+  const { synchronizeRiderActions } = await importTypeScript('./queue-sync.ts');
+  const temp = createTempDb(t);
+  const db = openQueueDatabase(temp.file);
+  t.after(() => { db.database.close(); temp.cleanup(); });
+  const repository = new RiderActionQueueRepository(db.adapter);
+  await repository.initialize();
+  const request = deliveredRequest('recovery-stable-key');
+  await repository.enqueue('rider-1', 'order-1', request);
+  await repository.markNeedsAttention('order-1', 'delivery conflict', 'DELIVERY_ACTION_CONFLICT');
+  const sequence = [];
+  const recovered = await synchronizeRiderActions(
+    repository,
+    'rider-1',
+    async (_orderId, payload) => { sequence.push(JSON.stringify(payload)); return result('accepted', 'delivered', true); },
+    async () => { sequence.push('fetch-today'); return [stop('delivered')]; },
+    true,
+  );
+  assert.equal(recovered.acknowledged, 1);
+  assert.deepEqual(sequence, ['fetch-today', JSON.stringify(request)]);
+  await repository.reconcile('rider-1', [stop('delivered')]);
+  assert.equal((await repository.listForRider('rider-1')).length, 0);
+});
+
+test('409 with an unrelated matching terminal state is not accepted without idempotent server replay', async (t) => {
+  const { RiderActionQueueRepository } = await importTypeScript('./action-queue.ts');
+  const { synchronizeRiderActions } = await importTypeScript('./queue-sync.ts');
+  const temp = createTempDb(t);
+  const db = openQueueDatabase(temp.file);
+  t.after(() => { db.database.close(); temp.cleanup(); });
+  const repository = new RiderActionQueueRepository(db.adapter);
+  await repository.initialize();
+  const request = deliveredRequest('same-key-after-conflict');
+  await repository.enqueue('rider-1', 'order-1', request);
+  let sends = 0;
+  const synced = await synchronizeRiderActions(
+    repository,
+    'rider-1',
+    async () => { sends += 1; throw httpError(409, 'DELIVERY_ACTION_CONFLICT'); },
+    async () => [stop('delivered')],
+  );
+  assert.equal(sends, 2);
+  assert.equal(synced.acknowledged, 0);
+  const [entry] = await repository.listForRider('rider-1');
+  assert.equal(entry.state, 'needs_attention');
+  assert.equal(entry.idempotencyKey, 'same-key-after-conflict');
+});
+
+test('needs-attention idempotency conflicts are not retried even when stop remains open', async (t) => {
+  const { RiderActionQueueRepository } = await importTypeScript('./action-queue.ts');
+  const { synchronizeRiderActions } = await importTypeScript('./queue-sync.ts');
+  const temp = createTempDb(t);
+  const db = openQueueDatabase(temp.file);
+  t.after(() => { db.database.close(); temp.cleanup(); });
+  const repository = new RiderActionQueueRepository(db.adapter);
+  await repository.initialize();
+  await repository.enqueue('rider-1', 'order-1', deliveredRequest('conflicting-key'));
+  await repository.markNeedsAttention('order-1', 'idempotency mismatch', 'IDEMPOTENCY_KEY_CONFLICT');
+  let sends = 0;
+  const syncResult = await synchronizeRiderActions(repository, 'rider-1', async () => { sends += 1; return result(); }, async () => [stop('open')], true);
+  assert.equal(sends, 0);
+  assert.equal(syncResult.attention, 0);
+  assert.equal((await repository.listForRider('rider-1'))[0].state, 'needs_attention');
+});
+
 test('ambiguous successful HTTP response remains queued for same-key retry', async (t) => {
   const { RiderActionQueueRepository } = await importTypeScript('./action-queue.ts');
   const { synchronizeRiderActions } = await importTypeScript('./queue-sync.ts');
@@ -167,6 +308,45 @@ test('a normal acknowledgement reconciles only against matching backend status',
   assert.equal((await repository.listForRider('rider-1')).length, 1);
   await repository.reconcile('rider-1', [stop('delivered')]);
   assert.equal((await repository.listForRider('rider-1')).length, 0);
+});
+
+test('acknowledged request is retained when its server action does not match the saved payload', async (t) => {
+  const { RiderActionQueueRepository } = await importTypeScript('./action-queue.ts');
+  const temp = createTempDb(t);
+  const db = openQueueDatabase(temp.file);
+  t.after(() => { db.database.close(); temp.cleanup(); });
+  const repository = new RiderActionQueueRepository(db.adapter);
+  await repository.initialize();
+  await repository.enqueue('rider-1', 'order-1', deliveredRequest());
+  await repository.acknowledge('order-1', result('accepted', 'not_delivered'));
+  await repository.reconcile('rider-1', [stop('not_delivered')]);
+  assert.equal((await repository.listForRider('rider-1')).length, 1);
+});
+
+test('acknowledgement persists across restart and is not resubmitted', async (t) => {
+  const { RiderActionQueueRepository } = await importTypeScript('./action-queue.ts');
+  const { synchronizeRiderActions } = await importTypeScript('./queue-sync.ts');
+  const temp = createTempDb(t);
+  let db = openQueueDatabase(temp.file);
+  let repository = new RiderActionQueueRepository(db.adapter);
+  await repository.initialize();
+  await repository.enqueue('rider-1', 'order-1', deliveredRequest());
+  await repository.acknowledge('order-1', result());
+  db.database.close();
+
+  db = openQueueDatabase(temp.file);
+  repository = new RiderActionQueueRepository(db.adapter);
+  await repository.initialize();
+  const [saved] = await repository.listForRider('rider-1');
+  assert.equal(saved.state, 'acknowledged');
+  assert.equal(saved.idempotencyKey, 'key-one');
+  let sends = 0;
+  await synchronizeRiderActions(repository, 'rider-1', async () => { sends += 1; return result(); });
+  assert.equal(sends, 0);
+  await repository.reconcile('rider-1', [stop('delivered')]);
+  assert.equal((await repository.listForRider('rider-1')).length, 0);
+  db.database.close();
+  temp.cleanup();
 });
 
 test('location evidence helper formats device time and rejects invalid coordinates', async () => {
