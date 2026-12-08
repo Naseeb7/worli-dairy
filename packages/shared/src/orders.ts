@@ -68,7 +68,8 @@ export interface DeliveryStopContract {
 }
 
 export interface OrderLineContract {
-  subscriptionId: string;
+  subscriptionId?: string;
+  addOnId?: string;
   productId: string;
   productName: string;
   productQuantity: number;
@@ -76,6 +77,33 @@ export interface OrderLineContract {
   subscriptionQuantity: number;
   unitPricePaise: number;
   lineTotalPaise: number;
+}
+
+export type ConsumerCalendarStatus = "delivered" | "skipped" | "not_delivered";
+export interface ConsumerCalendarEntry {
+  deliveryDate: string;
+  status: ConsumerCalendarStatus;
+  orderId?: string;
+  deliveredAt?: string;
+  reason?: string;
+  items?: Array<{ productId: string; productName: string; quantity: number; unit: string }>;
+  totalAmountPaise?: number;
+}
+
+export interface ConsumerAddOnContract {
+  id: string;
+  productId: string;
+  productName: string;
+  quantity: number;
+  deliveryDate: string;
+  status: "pending" | "included" | "product_unavailable" | "wallet_ineligible";
+  orderId?: string;
+  replayed?: boolean;
+}
+
+export interface ConsumerDeliveryInstructionsContract {
+  address?: string;
+  deliveryInstructions?: string;
 }
 
 export interface OrderContract {
