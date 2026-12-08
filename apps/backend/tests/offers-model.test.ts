@@ -74,6 +74,7 @@ describe("offer model foundations", () => {
         startsAt: new Date("2026-01-01T00:00:00.000Z"),
         endsAt: new Date("2026-02-01T00:00:00.000Z"),
         perCustomerUsageLimit: 1,
+        transactionAmountPaise: 1000,
         appliedAmountPaise: 500,
       },
     });
@@ -99,9 +100,11 @@ describe("offer model foundations", () => {
       updatedAt: new Date("2026-01-01T00:00:00.000Z"),
     });
     persisted.set("snapshot.value", 900);
+    persisted.set("snapshot.transactionAmountPaise", 900);
     persisted.set("snapshot.appliedAmountPaise", 900);
     persisted.set("eligibilityKey", undefined);
     expect(persisted.snapshot.value).toBe(500);
+    expect(persisted.snapshot.transactionAmountPaise).toBe(1000);
     expect(persisted.snapshot.appliedAmountPaise).toBe(500);
     expect(persisted.eligibilityKey).toBe("new_subscriber");
     expect(persisted.isModified()).toBe(false);

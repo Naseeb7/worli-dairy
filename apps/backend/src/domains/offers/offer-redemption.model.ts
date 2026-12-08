@@ -10,6 +10,7 @@ const redemptionSnapshotSchema = new mongoose.Schema({
   startsAt: { type: Date, required: true, immutable: true },
   endsAt: { type: Date, required: true, immutable: true },
   perCustomerUsageLimit: { type: Number, required: true, min: 1, validate: Number.isSafeInteger, immutable: true },
+  transactionAmountPaise: { type: Number, required: true, min: 1, validate: Number.isSafeInteger, immutable: true },
   appliedAmountPaise: { type: Number, required: true, min: 1, validate: Number.isSafeInteger, immutable: true },
 }, { _id: false, strict: "throw" });
 
