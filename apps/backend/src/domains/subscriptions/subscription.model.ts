@@ -28,5 +28,6 @@ const subscriptionSchema = new mongoose.Schema({
   pendingChanges: { type: [pendingChangeSchema], default: [] },
 }, { timestamps: true });
 subscriptionSchema.index({ userId: 1, status: 1 });
+subscriptionSchema.index({ userId: 1, productId: 1 }, { unique: true, partialFilterExpression: { status: "active" } });
 export type SubscriptionRecord = InferSchemaType<typeof subscriptionSchema>;
 export const Subscription = mongoose.models.Subscription || mongoose.model("Subscription", subscriptionSchema);

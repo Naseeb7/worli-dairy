@@ -23,7 +23,6 @@ export const subscriptionCreateSchema = z.object({
   startDate: dateSchema.optional(),
 }).superRefine((value, context) => validateFrequencyDays(value.frequency, value.weekdays, context));
 export const subscriptionPatchSchema = z.object({
-  productId: z.string().regex(/^[a-f\d]{24}$/i).optional(),
   quantity: scheduleFields.quantity.optional(),
   frequency: scheduleFields.frequency.optional(),
   weekdays: weekdaysSchema.optional(),
@@ -68,11 +67,21 @@ function ensureNoPendingCancellation(subscription: { pendingChanges?: Subscripti
 
 export async function createSubscription(userId: string, input: z.infer<typeof subscriptionCreateSchema>) {
   await requireActiveProduct(input.productId);
+  if (await Subscription.findOne({ userId, productId: input.productId, status: "active" })) {
+    throw new AppError(409, API_ERROR_CODES.SUBSCRIPTION_ALREADY_EXISTS, "An active subscription already exists for this product");
+  }
   const minimumDate = await effectiveDate();
   const startDate = input.startDate ?? minimumDate;
   if (startDate < minimumDate) throw new AppError(400, API_ERROR_CODES.INVALID_START_DATE, "Start date must follow the subscription cutoff rule");
   const data = { ...input, startDate, ...(input.frequency === "weekdays" ? {} : { weekdays: undefined }), userId, status: "active" };
-  return Subscription.create(data);
+  try {
+    return await Subscription.create(data);
+  } catch (cause) {
+    if (typeof cause === "object" && cause !== null && "code" in cause && cause.code === 11000) {
+      throw new AppError(409, API_ERROR_CODES.SUBSCRIPTION_ALREADY_EXISTS, "An active subscription already exists for this product");
+    }
+    throw cause;
+  }
 }
 
 export async function listSubscriptions(userId: string) {
@@ -84,7 +93,6 @@ export async function changeSubscription(userId: string, id: string, changes: z.
   const subscription = await ownedSubscription(userId, id);
   ensureActive(subscription);
   ensureNoPendingCancellation(subscription);
-  if (changes.productId) await requireActiveProduct(changes.productId);
   const appliesOn = await effectiveDate(now);
   const configuration = subscriptionConfigurationAt(subscription, appliesOn);
   const currentFrequency = configuration.frequency as string;
@@ -163,5 +171,13 @@ export async function cancelSubscription(userId: string, id: string, now = new D
   subscription.pendingChanges.splice(0, subscription.pendingChanges.length, ...pending);
   await subscription.save();
   return subscription;
+}
+
+export async function previewCancellationDate(userId: string, id: string, now = new Date()) {
+  const subscription = await ownedSubscription(userId, id);
+  const pendingCancellation = pendingChangesInDateOrder(subscription.pendingChanges).find(({ changes }) => changes.status === "cancelled");
+  if (pendingCancellation) return { effectiveDate: pendingCancellation.effectiveDate };
+  ensureActive(subscription);
+  return { effectiveDate: await effectiveDate(now) };
 }
 

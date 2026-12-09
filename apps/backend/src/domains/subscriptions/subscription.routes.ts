@@ -5,7 +5,7 @@ import { getValidated, validateRequest } from "../../middleware/validate-request
 import { sendSuccess } from "../../utils/api-response";
 import {
   cancelSubscription, changeSubscription, createSubscription, getSubscription,
-  listSubscriptions, pauseSubscription, resumeSubscription, skipDelivery,
+  listSubscriptions, pauseSubscription, previewCancellationDate, resumeSubscription, skipDelivery,
   pauseInputSchema, resumeInputSchema, skipInputSchema,
   subscriptionCreateSchema, subscriptionPatchSchema,
 } from "./subscription.service";
@@ -22,6 +22,10 @@ router.post("/", validateRequest(z.object({ body: subscriptionCreateSchema })), 
   sendSuccess(res, await createSubscription(req.user!.id, body), { statusCode: 201 });
 });
 router.get("/", async (req, res) => sendSuccess(res, await listSubscriptions(req.user!.id)));
+router.get("/:id/cancellation-preview", validateRequest(idParams), async (req, res) => {
+  const { params } = getValidated<z.infer<typeof idParams>>(req);
+  sendSuccess(res, await previewCancellationDate(req.user!.id, params.id));
+});
 router.get("/:id", validateRequest(idParams), async (req, res) => {
   const { params } = getValidated<z.infer<typeof idParams>>(req);
   sendSuccess(res, await getSubscription(req.user!.id, params.id));
