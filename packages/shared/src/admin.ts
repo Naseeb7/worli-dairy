@@ -7,6 +7,7 @@ export interface AdminTomorrowDemandContract {
   products: Array<{
     productId: string;
     productName: string;
+    productQuantity: number;
     productUnit: string;
     quantity: number;
   }>;

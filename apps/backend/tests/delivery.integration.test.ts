@@ -326,7 +326,7 @@ integrationDescribe("delivery lifecycle integration", () => {
     expect(await WalletTransaction.countDocuments({ userId: consumer })).toBe(0);
   });
 
-  it("returns only this consumer's persisted delivered, skipped and not-delivered calendar entries", async () => {
+  it("returns this consumer's persisted calendar entries newest first", async () => {
     const delivered = await createOrder();
     await Order.updateOne({ _id: delivered._id }, { $set: { deliveryStatus: "delivered", deliveredAt: new Date("2026-12-09T01:00:00.000Z") } });
     const notDelivered = await createOrder(10_000, consumer, {}, "2026-12-11");
@@ -346,9 +346,9 @@ integrationDescribe("delivery lifecycle integration", () => {
 
     const entries = await listConsumerDeliveryCalendar(String(consumer), "2026-12-09", "2026-12-11");
     expect(entries).toEqual([
-      expect.objectContaining({ deliveryDate: "2026-12-09", status: "delivered", orderId: String(delivered._id) }),
-      expect.objectContaining({ deliveryDate: "2026-12-10", status: "skipped", reason: "paused" }),
       expect.objectContaining({ deliveryDate: "2026-12-11", status: "not_delivered", reason: "gate locked" }),
+      expect.objectContaining({ deliveryDate: "2026-12-10", status: "skipped", reason: "paused" }),
+      expect.objectContaining({ deliveryDate: "2026-12-09", status: "delivered", orderId: String(delivered._id) }),
     ]);
   });
 

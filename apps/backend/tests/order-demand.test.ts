@@ -29,7 +29,7 @@ describe("Admin tomorrow demand", () => {
     (getGenerationCutoffContext as jest.Mock).mockResolvedValue(cutoffContext);
     (generationCutoffHasPassed as jest.Mock).mockReturnValue(true);
     (OrderGenerationRun.findOne as jest.Mock).mockReturnValue({ lean: jest.fn().mockResolvedValue({ _id: runId, status: "completed", completedAt }) });
-    (Order.aggregate as jest.Mock).mockResolvedValue([{ _id: "product-id", productName: "Milk", productUnit: "L", quantity: 7 }]);
+    (Order.aggregate as jest.Mock).mockResolvedValue([{ _id: { productId: "product-id", productQuantity: 1, productUnit: "L" }, productName: "Milk", productQuantity: 1, productUnit: "L", quantity: 7 }]);
     (OrderGenerationItem.find as jest.Mock).mockReturnValue({
       select: jest.fn().mockReturnThis(),
       lean: jest.fn().mockResolvedValue([{
@@ -45,7 +45,7 @@ describe("Admin tomorrow demand", () => {
       generationStatus: "completed",
       ready: true,
       generatedAt: completedAt.toISOString(),
-      products: [{ productId: "product-id", productName: "Milk", productUnit: "L", quantity: 7 }],
+      products: [{ productId: "product-id", productName: "Milk", productQuantity: 1, productUnit: "L", quantity: 7 }],
       skipped: { subscriptions: 1, addOns: 1 },
     });
     expect(Order.aggregate).toHaveBeenCalledWith(expect.arrayContaining([

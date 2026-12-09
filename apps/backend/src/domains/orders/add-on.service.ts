@@ -98,3 +98,11 @@ export async function createConsumerAddOn(userId: string, input: CreateAddOnInpu
     await session.endSession();
   }
 }
+
+export async function listConsumerAddOns(userId: string): Promise<ConsumerAddOnContract[]> {
+  const records = await AddOn.find({ userId }).sort({ deliveryDate: -1, createdAt: -1 }).lean();
+  const productIds = [...new Set(records.map((record) => String(record.productId)))];
+  const products = productIds.length ? await Product.find({ _id: { $in: productIds } }).select("_id name").lean() : [];
+  const productNames = new Map(products.map((product) => [String(product._id), product.name]));
+  return records.map((record) => toContract(record, productNames.get(String(record.productId)) ?? ""));
+}

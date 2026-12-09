@@ -21,10 +21,15 @@ export async function getTomorrowDemand(now = new Date()): Promise<AdminTomorrow
         { $unwind: "$items" },
         {
           $group: {
-            _id: "$items.productId",
+            _id: {
+              productId: "$items.productId",
+              productQuantity: "$items.productQuantity",
+              productUnit: "$items.productUnit",
+            },
             productName: { $first: "$items.productName" },
+            productQuantity: { $first: "$items.productQuantity" },
             productUnit: { $first: "$items.productUnit" },
-            quantity: { $sum: { $multiply: ["$items.productQuantity", "$items.subscriptionQuantity"] } },
+            quantity: { $sum: "$items.subscriptionQuantity" },
           },
         },
         { $sort: { productName: 1, _id: 1 } },
@@ -34,8 +39,9 @@ export async function getTomorrowDemand(now = new Date()): Promise<AdminTomorrow
         .lean(),
     ]);
     products = rows.map((row) => ({
-      productId: String(row._id),
+      productId: String(row._id.productId),
       productName: row.productName,
+      productQuantity: row.productQuantity,
       productUnit: row.productUnit,
       quantity: row.quantity,
     }));

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { authenticate, authorizeRole } from "../../middleware/authenticate";
 import { getValidated, validateRequest } from "../../middleware/validate-request";
 import { sendSuccess } from "../../utils/api-response";
-import { createConsumerAddOn } from "./add-on.service";
+import { createConsumerAddOn, listConsumerAddOns } from "./add-on.service";
 
 const router = Router();
 const createSchema = z.object({ body: z.object({
@@ -13,6 +13,7 @@ const createSchema = z.object({ body: z.object({
 }).strict() });
 
 router.use(authenticate, authorizeRole("consumer"));
+router.get("/", async (req, res) => sendSuccess(res, { addOns: await listConsumerAddOns(req.user!.id) }));
 router.post("/", validateRequest(createSchema), async (req, res) => {
   const { body } = getValidated<z.infer<typeof createSchema>>(req);
   const addOn = await createConsumerAddOn(req.user!.id, body);

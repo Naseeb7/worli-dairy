@@ -484,20 +484,29 @@ async function createOrderAndCompleteItem(
   runId: mongoose.Types.ObjectId,
   lease: GenerationLease,
 ): Promise<void> {
-  const reconcileAddOns = async (session: mongoose.ClientSession, orderId: mongoose.Types.ObjectId) => {
-    for (const result of (item.addOnResults ?? []) as Array<{ addOnId: mongoose.Types.ObjectId; outcome: string; reason?: string }>) {
+  const reconcileAddOns = async (session: mongoose.ClientSession, order: { _id: mongoose.Types.ObjectId; items: Array<{ addOnId?: unknown }> }) => {
+    const includedAddOns = (item.addOnResults ?? []) as Array<{ addOnId: mongoose.Types.ObjectId; outcome: string; reason?: string }>;
+    for (const result of includedAddOns) {
+      if (result.outcome === "included" && !order.items.some((line) => String(line.addOnId) === String(result.addOnId))) {
+        throw new GenerationDataError(`Existing order ${String(order._id)} does not contain expected add-on ${String(result.addOnId)}`);
+      }
+    }
+    for (const result of includedAddOns) {
       await AddOn.updateOne(
         { _id: result.addOnId, status: "pending" },
         {
           $set: {
             status: result.outcome === "included" ? "included" : result.reason ?? "product_unavailable",
-            ...(result.outcome === "included" ? { orderId } : {}),
+            ...(result.outcome === "included" ? { orderId: order._id } : {}),
           },
         },
         { session },
       );
     }
   };
+  if ((item.addOnResults ?? []).some((result: { outcome: string; productSnapshot?: unknown }) => result.outcome === "included" && !result.productSnapshot)) {
+    throw new GenerationDataError("An included add-on is missing its order-line snapshot");
+  }
   const lineItems: OrderLineSnapshot[] = item.subscriptionResults
     .filter((result: SubscriptionResult) => result.outcome === "included" && result.productSnapshot)
     .map((result: SubscriptionResult) => result.productSnapshot);
@@ -527,7 +536,7 @@ async function createOrderAndCompleteItem(
 
           const existingOrder = await Order.findOne({ userId: item.userId, deliveryDate }).session(session).lean();
           if (existingOrder) {
-            await reconcileAddOns(session, existingOrder._id);
+            await reconcileAddOns(session, existingOrder);
             await OrderGenerationItem.updateOne(
               { _id: item._id, status: "pending" },
               { $set: { status: "completed", orderId: existingOrder._id, completedAt: new Date() } },
@@ -592,19 +601,13 @@ async function createOrderAndCompleteItem(
               ...(consumer?.routeStopOrder !== undefined ? { routeStopOrder: consumer.routeStopOrder } : {}),
             } : {}),
           }], { session });
+          await reconcileAddOns(session, order);
           const completion = await OrderGenerationItem.updateOne(
             { _id: item._id, runId, status: "pending", snapshotReady: true },
             { $set: { status: "completed", orderId: order._id, completedAt: new Date() } },
             { session },
           );
           if (completion.modifiedCount !== 1) throw new Error("Generation result changed while creating the order");
-          for (const result of (item.addOnResults ?? []) as Array<{ addOnId: mongoose.Types.ObjectId; outcome: string; reason?: string }>) {
-            await AddOn.updateOne(
-              { _id: result.addOnId, status: "pending" },
-              { $set: { status: result.outcome === "included" ? "included" : result.reason ?? "product_unavailable", ...(result.outcome === "included" ? { orderId: order._id } : {}) } },
-              { session },
-            );
-          }
         });
         return;
       } catch (error) {
@@ -622,7 +625,7 @@ async function createOrderAndCompleteItem(
       const existingOrder = await Order.findOne({ userId: item.userId, deliveryDate }).lean();
       if (existingOrder) {
         await lease.withFencedTransaction(async (session) => {
-          await reconcileAddOns(session, existingOrder._id);
+          await reconcileAddOns(session, existingOrder);
           await OrderGenerationItem.updateOne(
             { _id: item._id, runId, status: "pending" },
             { $set: { status: "completed", orderId: existingOrder._id, completedAt: new Date() } },

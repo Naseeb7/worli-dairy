@@ -21,11 +21,41 @@ export async function listConsumerDeliveryCalendar(
   to: string,
 ): Promise<ConsumerCalendarEntry[]> {
   validateRange(from, to);
-  const orders = await Order.find({ userId, deliveryDate: { $gte: from, $lte: to } }).sort({ deliveryDate: 1 }).lean();
+  const orders = await Order.find({ userId, deliveryDate: { $gte: from, $lte: to } }).sort({ deliveryDate: -1 }).lean();
   const entries: ConsumerCalendarEntry[] = [];
   const representedDates = new Set<string>();
   for (const order of orders) {
     representedDates.add(order.deliveryDate);
+    if (order.status === "scheduled" && order.deliveryStatus === "pending_review") {
+      entries.push({
+        deliveryDate: order.deliveryDate,
+        status: "pending_review",
+        orderId: String(order._id),
+        items: order.items.map((item: any) => ({
+          productId: String(item.productId), productName: item.productName,
+          quantity: item.productQuantity * item.subscriptionQuantity, unit: item.productUnit,
+        })),
+        totalAmountPaise: order.totalAmountPaise,
+        subtotalAmountPaise: order.subtotalAmountPaise ?? order.totalAmountPaise,
+        discountAmountPaise: order.discountAmountPaise ?? 0,
+      });
+      continue;
+    }
+    if (order.status === "scheduled" && order.deliveryStatus === "open") {
+      entries.push({
+        deliveryDate: order.deliveryDate,
+        status: "upcoming",
+        orderId: String(order._id),
+        items: order.items.map((item: any) => ({
+          productId: String(item.productId), productName: item.productName,
+          quantity: item.productQuantity * item.subscriptionQuantity, unit: item.productUnit,
+        })),
+        totalAmountPaise: order.totalAmountPaise,
+        subtotalAmountPaise: order.subtotalAmountPaise ?? order.totalAmountPaise,
+        discountAmountPaise: order.discountAmountPaise ?? 0,
+      });
+      continue;
+    }
     if (order.status === "cancelled") {
       entries.push({ deliveryDate: order.deliveryDate, status: "skipped", orderId: String(order._id), ...(order.cancellationReason ? { reason: order.cancellationReason } : {}) });
       continue;
@@ -77,5 +107,5 @@ export async function listConsumerDeliveryCalendar(
     representedDates.add(date);
     entries.push({ deliveryDate: date, status: "skipped", reason: [...new Set(reasons)].join(", ") });
   }
-  return entries.sort((left, right) => left.deliveryDate.localeCompare(right.deliveryDate));
+  return entries.sort((left, right) => right.deliveryDate.localeCompare(left.deliveryDate));
 }

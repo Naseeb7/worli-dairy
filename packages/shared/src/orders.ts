@@ -100,7 +100,7 @@ export interface OrderLineContract {
   lineTotalPaise: number;
 }
 
-export type ConsumerCalendarStatus = "delivered" | "skipped" | "not_delivered";
+export type ConsumerCalendarStatus = "upcoming" | "pending_review" | "delivered" | "skipped" | "not_delivered";
 export interface ConsumerCalendarEntry {
   deliveryDate: string;
   status: ConsumerCalendarStatus;
