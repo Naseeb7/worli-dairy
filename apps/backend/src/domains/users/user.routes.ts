@@ -6,7 +6,7 @@ import { z } from "zod";
 import { getValidated, validateRequest } from "../../middleware/validate-request";
 import { assignConsumerToRider } from "../routes/route.service";
 import { MAX_AUDIT_REASON_LENGTH } from "../../utils/validation-limits";
-import { updateConsumerDeliveryInstructions } from "./user.service";
+import { getConsumerDeliveryInstructions, updateConsumerDeliveryInstructions } from "./user.service";
 import { createAdminRider, getAdminCustomer, listAdminCustomers } from "./admin-customer.service";
 
 const router = Router();
@@ -16,6 +16,9 @@ const deliveryInstructionsSchema = z.object({ body: z.object({
 router.patch("/me/delivery-instructions", authenticate, authorizeRole("consumer"), validateRequest(deliveryInstructionsSchema), async (req, res) => {
   const { body } = getValidated<z.infer<typeof deliveryInstructionsSchema>>(req);
   sendSuccess(res, await updateConsumerDeliveryInstructions(req.user!.id, body.deliveryInstructions));
+});
+router.get("/me/delivery-instructions", authenticate, authorizeRole("consumer"), async (req, res) => {
+  sendSuccess(res, await getConsumerDeliveryInstructions(req.user!.id));
 });
 router.get("/", authenticate, authorizeRole("admin"), async (_req, res) => {
   const users = await User.find().select("name phone role isActive assignedRiderId assignedRouteId routeStopOrder createdAt updatedAt").sort({ name: 1 }).lean();

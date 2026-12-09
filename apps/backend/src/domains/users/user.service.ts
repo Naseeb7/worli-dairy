@@ -47,3 +47,15 @@ export async function updateConsumerDeliveryInstructions(
     ...(user.deliveryInstructions ? { deliveryInstructions: user.deliveryInstructions } : {}),
   };
 }
+
+export async function getConsumerDeliveryInstructions(userId: string): Promise<ConsumerDeliveryInstructionsContract> {
+  const user = await User.findOne({ _id: userId, role: "consumer", isActive: true })
+    .select("address deliveryInstructions")
+    .lean();
+  if (!user) throw new AppError(404, API_ERROR_CODES.NOT_FOUND, "Consumer not found");
+  const deliveryInstructions = user.deliveryInstructions?.trim();
+  return {
+    ...(user.address ? { address: user.address } : {}),
+    ...(deliveryInstructions ? { deliveryInstructions } : {}),
+  };
+}

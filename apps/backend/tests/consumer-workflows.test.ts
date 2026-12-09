@@ -2,6 +2,7 @@ import jwt from "jsonwebtoken";
 import request from "supertest";
 import { env } from "../src/config/env";
 import { createApp } from "../src/app";
+import { getConsumerDeliveryInstructions } from "../src/domains/users/user.service";
 
 jest.mock("../src/domains/auth/auth.service", () => ({
   getCurrentUser: jest.fn(async (id: string) => ({
@@ -22,6 +23,10 @@ jest.mock("../src/domains/deliveries/consumer-calendar.service", () => ({
 }));
 jest.mock("../src/domains/users/user.service", () => ({
   assignRiderToConsumer: jest.fn(),
+  getConsumerDeliveryInstructions: jest.fn(async (userId: string) => ({
+    address: "14 Demo Street",
+    ...(userId.endsWith("001") ? { deliveryInstructions: "Call when at the gate" } : {}),
+  })),
   updateConsumerDeliveryInstructions: jest.fn(async (_userId: string, value: string | null) => ({
     address: "14 Demo Street", ...(value ? { deliveryInstructions: value } : {}),
   })),
@@ -30,6 +35,7 @@ jest.mock("../src/domains/users/user.service", () => ({
 const app = createApp();
 const consumerToken = jwt.sign({ sub: "507f1f77bcf86cd799439001" }, env.JWT_SECRET);
 const riderToken = jwt.sign({ sub: "507f1f77bcf86cd799439002" }, env.JWT_SECRET);
+const adminToken = jwt.sign({ sub: "507f1f77bcf86cd799439003" }, env.JWT_SECRET);
 
 describe("consumer delivery workflow APIs", () => {
   it("accepts an idempotent add-on request from Consumers only", async () => {
@@ -76,5 +82,26 @@ describe("consumer delivery workflow APIs", () => {
       .set("authorization", `Bearer ${riderToken}`)
       .send({ deliveryInstructions: "Change someone else's instructions" });
     expect(forbidden.status).toBe(403);
+  });
+
+  it("lets a Consumer read only their own delivery instructions and represents empty values consistently", async () => {
+    const saved = await request(app).get("/api/v1/users/me/delivery-instructions")
+      .set("authorization", `Bearer ${consumerToken}`);
+    expect(saved.status).toBe(200);
+    expect(saved.body.data).toEqual({ address: "14 Demo Street", deliveryInstructions: "Call when at the gate" });
+    expect(getConsumerDeliveryInstructions).toHaveBeenCalledWith("507f1f77bcf86cd799439001");
+
+    const empty = await request(app).get("/api/v1/users/me/delivery-instructions")
+      .set("authorization", `Bearer ${jwt.sign({ sub: "507f1f77bcf86cd799439101" }, env.JWT_SECRET)}`);
+    expect(empty.status).toBe(200);
+    expect(empty.body.data).toEqual({ address: "14 Demo Street" });
+    expect(empty.body.data).not.toHaveProperty("deliveryInstructions");
+
+    const rider = await request(app).get("/api/v1/users/me/delivery-instructions")
+      .set("authorization", `Bearer ${riderToken}`);
+    const admin = await request(app).get("/api/v1/users/me/delivery-instructions")
+      .set("authorization", `Bearer ${adminToken}`);
+    expect(rider.status).toBe(403);
+    expect(admin.status).toBe(403);
   });
 });
