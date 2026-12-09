@@ -11,6 +11,22 @@ export function createApp(additionalApiRoutes?: Router): Express {
 
   app.use(helmet());
   app.use(cors());
+
+  app.use((req, res, next) => {
+    const startedAt = Date.now();
+
+    res.on("finish", () => {
+      console.info("[HTTP]", JSON.stringify({
+        method: req.method,
+        path: req.path,
+        statusCode: res.statusCode,
+        durationMs: Date.now() - startedAt,
+      }));
+    });
+
+    next();
+  });
+
   app.use("/api/v1/payments/razorpay/webhook", express.raw({ type: "application/json", limit: "1mb" }), razorpayWebhookRoutes);
   app.use(express.json());
 
