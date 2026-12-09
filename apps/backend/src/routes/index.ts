@@ -1,7 +1,7 @@
 import { Router } from "express";
 import authRoutes from "../domains/auth/auth.routes";
 import userRoutes, { adminUserRoutes } from "../domains/users/user.routes";
-import productRoutes from "../domains/products/product.routes";
+import productRoutes, { adminProductRoutes } from "../domains/products/product.routes";
 import settingsRoutes from "../domains/settings/settings.routes";
 import subscriptionRoutes from "../domains/subscriptions/subscription.routes";
 import { adminWalletRoutes, walletRoutes } from "../domains/wallet/wallet.routes";
@@ -21,6 +21,7 @@ apiRouter.use("/users", userRoutes);
 apiRouter.use("/admin", adminUserRoutes);
 apiRouter.use("/admin", routeRoutes);
 apiRouter.use("/products", productRoutes);
+apiRouter.use("/admin/products", adminProductRoutes);
 apiRouter.use("/settings", settingsRoutes);
 apiRouter.use("/subscriptions", subscriptionRoutes);
 apiRouter.use("/add-ons", addOnRoutes);

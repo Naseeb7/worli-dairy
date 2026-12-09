@@ -14,6 +14,7 @@ export const productInput = z.object({
 export const productPatch = productInput.partial();
 
 export async function listProducts() { return Product.find({ isActive: true }).sort({ name: 1 }).lean(); }
+export async function listAdminProducts() { return Product.find({}).sort({ name: 1 }).lean(); }
 export async function findProduct(id: string) {
   const product = await Product.findOne({ _id: id, isActive: true }).lean();
   if (!product) throw new AppError(404, API_ERROR_CODES.PRODUCT_NOT_FOUND, "Product not found");
