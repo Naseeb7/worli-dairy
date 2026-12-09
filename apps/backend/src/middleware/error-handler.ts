@@ -19,11 +19,24 @@ export function notFoundHandler(req: Request, _res: Response, next: NextFunction
 
 export function errorHandler(
   error: unknown,
-  _req: Request,
+  req: Request,
   res: Response,
   _next: NextFunction,
 ): void {
+  const requestContext = {
+    method: req.method,
+    path: req.originalUrl,
+  };
+
   if (error instanceof ZodError) {
+    console.warn("[API validation error]", {
+      ...requestContext,
+      issues: error.issues.map(({ path, message }) => ({
+        path: path.join("."),
+        message,
+      })),
+    });
+
     const body: ApiErrorResponse = {
       success: false,
       error: {
@@ -37,6 +50,15 @@ export function errorHandler(
   }
 
   if (error instanceof AppError) {
+    const log = error.statusCode >= 500 ? console.error : console.warn;
+    log("[API application error]", {
+      ...requestContext,
+      statusCode: error.statusCode,
+      code: error.code,
+      message: error.message,
+      stack: error.stack,
+    });
+
     const body: ApiErrorResponse = {
       success: false,
       error: { code: error.code, message: error.message },
@@ -44,6 +66,14 @@ export function errorHandler(
     res.status(error.statusCode).json(body);
     return;
   }
+
+  console.error("[API unexpected error]", {
+    ...requestContext,
+    error:
+      error instanceof Error
+        ? { name: error.name, message: error.message, stack: error.stack }
+        : error,
+  });
 
   const body: ApiErrorResponse = {
     success: false,
