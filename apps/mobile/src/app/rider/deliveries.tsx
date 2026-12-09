@@ -16,6 +16,7 @@ import { getStopMapsUrl } from '@/features/rider/navigation';
 import { synchronizeRiderActions } from '@/features/rider/queue-sync';
 import type { RiderActionQueueEntry } from '@/features/rider/action-queue';
 import { useTheme } from '@/hooks/use-theme';
+import { displayLabel } from '@/features/display-labels';
 
 const DELIVERY_WINDOW_FRESHNESS_MS = 30_000;
 type WindowGuard = { window: RiderDeliveryWindowContract; receivedAt: number };
@@ -124,7 +125,7 @@ export default function RiderDeliveries() {
       setError(windowGuard.current?.window.state === 'not_open'
         ? 'Delivery actions open at 5:00 AM.'
         : windowGuard.current?.window.state === 'closed'
-          ? 'The delivery window is closed. Refresh deliveries to see the backend-recorded status.'
+          ? 'The delivery window is closed. Refresh deliveries to see the latest status.'
           : 'The delivery window could not be verified. Refresh deliveries before recording an action.');
       return;
     }
@@ -195,8 +196,7 @@ export default function RiderDeliveries() {
 
   return (
     <AppScreen scroll={false}>
-      <Text variant="title">Today’s deliveries</Text>
-      <Text style={{ color: theme.textSecondary }}>Stops stay in the order returned by the backend.</Text>
+      <Text style={{ color: theme.textSecondary }}>Stops are shown in their assigned order.</Text>
       {deliveryWindow?.state === 'not_open' ? <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}><Text>Delivery actions open at 5:00 AM.</Text></View> : null}
       {deliveryWindow?.state === 'closed' ? <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}><Text style={{ color: theme.danger }}>Delivery window closed. Remaining open deliveries are marked not delivered.</Text></View> : null}
       {!loading && (!deliveryWindow || windowExpired) ? <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}><Text style={{ color: theme.textSecondary }}>The delivery window could not be verified. Refresh deliveries before recording an action.</Text></View> : null}
@@ -207,15 +207,15 @@ export default function RiderDeliveries() {
           <Text variant="heading">Saved delivery actions</Text>
           {queue.map((entry) => <View key={entry.orderId} style={styles.queueItem}>
             <View style={styles.grow}>
-              <Text>Order {entry.orderId} · {entry.request.outcome === 'delivered' ? 'Delivered' : `Not delivered: ${entry.request.reason}`}</Text>
+              <Text>Order {entry.orderId} · {entry.request.outcome === 'delivered' ? 'Delivered' : `Not delivered: ${displayLabel(entry.request.reason ?? '')}`}</Text>
               <Text variant="caption" style={{ color: entry.state === 'needs_attention' ? theme.danger : theme.textSecondary }}>
                 {entry.state === 'acknowledged'
-                  ? entry.serverActionStatus === 'pending_review' ? 'Pending Admin review; unconfirmed' : 'Acknowledged, awaiting backend reconciliation'
+                  ? entry.serverActionStatus === 'pending_review' ? 'Pending Admin review; unconfirmed' : 'Saved; waiting for delivery status confirmation'
                   : entry.state === 'queued' ? `Queued${entry.lastError ? `: ${entry.lastError}` : ''}` : `Needs Rider attention: ${entry.lastError ?? 'Server rejected the action.'}`}
               </Text>
             </View>
             {entry.state === 'queued' ? <ActionButton title="Retry sync" onPress={() => void refresh(true)} /> : null}
-            {entry.state === 'needs_attention' ? <ActionButton title="Check backend state" onPress={() => void refresh(true, true, false, true)} /> : null}
+            {entry.state === 'needs_attention' ? <ActionButton title="Check delivery status" onPress={() => void refresh(true, true, false, true)} /> : null}
           </View>)}
         </View> : null}
         {stops.length === 0 && !error ? <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}><Text>No deliveries were assigned for today.</Text></View> : null}
@@ -240,11 +240,11 @@ export default function RiderDeliveries() {
                 {item.productName} — {item.subscriptionQuantity} × {item.productQuantity} {item.productUnit}
               </Text>)}
             </View>
-            {stop.notDeliveredReason ? <Text style={{ color: theme.textSecondary }}>Reason: {stop.notDeliveredReason}</Text> : null}
+            {stop.notDeliveredReason ? <Text style={{ color: theme.textSecondary }}>Reason: {displayLabel(stop.notDeliveredReason)}</Text> : null}
             {stop.deliveredAt ? <Text variant="caption" style={{ color: theme.textSecondary }}>Recorded: {new Date(stop.deliveredAt).toLocaleString()}</Text> : null}
             {canAct ? <View style={styles.actions}>
               <ActionButton title={isBusy ? 'Saving…' : 'Delivered'} disabled={isBusy || busyOrderId !== null} onPress={() => void createAction(stop, 'delivered')} />
-              {RIDER_NOT_DELIVERED_REASONS.map((reason) => <ActionButton key={reason} title={reason} disabled={isBusy || busyOrderId !== null} style={{ backgroundColor: theme.backgroundSelected }} onPress={() => confirmNotDelivered(stop, reason)} />)}
+              {RIDER_NOT_DELIVERED_REASONS.map((reason) => <ActionButton key={reason} title={displayLabel(reason)} disabled={isBusy || busyOrderId !== null} style={{ backgroundColor: theme.backgroundSelected }} onPress={() => confirmNotDelivered(stop, reason)} />)}
             </View> : null}
           </View>;
         })}
@@ -262,7 +262,7 @@ function statusLabel(status: DeliveryStopContract['deliveryStatus']): string {
 }
 
 function statusColor(status: DeliveryStopContract['deliveryStatus'], theme: ReturnType<typeof useTheme>): string {
-  return status === 'delivered' ? theme.primary : status === 'pending_review' ? theme.textSecondary : status === 'not_delivered' ? theme.danger : theme.text;
+  return status === 'delivered' ? theme.success : status === 'pending_review' ? theme.warning : status === 'not_delivered' ? theme.danger : theme.info;
 }
 
 const styles = StyleSheet.create({

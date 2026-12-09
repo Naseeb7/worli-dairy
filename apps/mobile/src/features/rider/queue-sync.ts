@@ -63,7 +63,7 @@ async function synchronizePending(
         if (response.action.status === 'rejected' && !response.action.reviewDecision) {
           await repository.markNeedsAttention(
             entry.orderId,
-            'The backend rejected this action. The delivery stop remains unchanged; check its current status before taking further action.',
+            'This delivery action could not be accepted. The stop remains unchanged; check its current status before trying again.',
             'DELIVERY_ACTION_REJECTED',
           );
           result.attention += 1;

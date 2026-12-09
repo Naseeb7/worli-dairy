@@ -113,7 +113,6 @@ export default function RiderHome() {
 
   return (
     <AppScreen scroll={false}>
-      <Text variant="title">Rider overview</Text>
       <Text style={{ color: theme.textSecondary }}>Today’s assigned deliveries and product load.</Text>
       {loading ? <View style={styles.center}><ActivityIndicator /><Text>Loading today’s route…</Text></View> : null}
       {!loading && error ? <View style={styles.card}><Text style={{ color: theme.danger }}>{error}</Text><ActionButton title="Try again" onPress={() => void refresh()} /></View> : null}

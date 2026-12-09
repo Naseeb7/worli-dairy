@@ -204,7 +204,7 @@ export class RiderActionQueueRepository {
         && options.requeueConflictedStops === false) {
         await this.markNeedsAttention(
           entry.orderId,
-          'The backend stop response does not identify this action. The saved action remains unresolved and was not marked successful.',
+          'The latest delivery status does not identify this action. This saved action remains unresolved and has not been marked successful.',
           entry.lastErrorCode,
         );
       }
