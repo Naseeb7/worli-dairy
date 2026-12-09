@@ -1,5 +1,5 @@
 import mongoose from "mongoose";
-import type { AdminRewardConfigurationContract, ConsumerRewardSummaryContract } from "@worli-dairy/shared";
+import { ORDER_GENERATION_SKIP_REASONS, type AdminRewardConfigurationContract, type ConsumerRewardSummaryContract, type OrderGenerationSkipReason } from "@worli-dairy/shared";
 import { CustomerStreak } from "./customer-streak.model";
 import { RewardAward } from "./reward-award.model";
 import { RewardConfiguration } from "./reward-configuration.model";
@@ -9,7 +9,34 @@ import { recordRewardCredit } from "../wallet/wallet.service";
 import { WalletTransaction } from "../wallet/wallet.model";
 
 type ConfiguredMilestone = { deliveryCount: number; rewardType: "wallet_credit"; valuePaise?: number; enabled: boolean };
-export type StreakDayOutcome = { delivered: boolean; notDelivered: boolean; walletIneligible: boolean; pendingReview: boolean; scheduled: boolean; orderId?: mongoose.Types.ObjectId };
+export type StreakDayOutcome = { delivered: boolean; notDelivered: boolean; failedScheduledDelivery: boolean; pendingReview: boolean; scheduled: boolean; orderId?: mongoose.Types.ObjectId };
+type MutableStreakDayOutcome = StreakDayOutcome;
+
+export function applyGenerationSkipReason(outcome: MutableStreakDayOutcome, reason?: OrderGenerationSkipReason): void {
+  switch (reason) {
+    case "product_unavailable":
+    case "wallet_ineligible":
+      outcome.scheduled = true;
+      outcome.failedScheduledDelivery = true;
+      return;
+    case "paused":
+    case "skipped_date":
+      outcome.scheduled = true;
+      return;
+    case "subscription_inactive":
+    case "not_started":
+    case "cancelled":
+    case "not_scheduled":
+      return;
+    case undefined:
+      // Older or malformed skips without a reason have no provable scheduled outcome.
+      return;
+    default: {
+      const exhaustive: never = reason;
+      return exhaustive;
+    }
+  }
+}
 
 export function foldStreakOutcomes(outcomes: Map<string, StreakDayOutcome>, milestones: ConfiguredMilestone[]) {
   let currentStreak = 0;
@@ -19,7 +46,7 @@ export function foldStreakOutcomes(outcomes: Map<string, StreakDayOutcome>, mile
   for (const [date, outcome] of [...outcomes.entries()].sort(([left], [right]) => left.localeCompare(right))) {
     if (!outcome.scheduled || outcome.pendingReview) continue;
     lastProcessedScheduledDeliveryDate = date;
-    if (outcome.notDelivered || outcome.walletIneligible) {
+    if (outcome.notDelivered || outcome.failedScheduledDelivery) {
       currentStreak = 0;
       continue;
     }
@@ -40,19 +67,18 @@ export function foldStreakOutcomes(outcomes: Map<string, StreakDayOutcome>, mile
 
 /** Rebuilds from immutable delivery/generation records inside the caller's transaction. */
 export async function reconcileCustomerStreak(userId: mongoose.Types.ObjectId, session: mongoose.ClientSession): Promise<void> {
-  const [orders, items, configuration, existingAwards] = await Promise.all([
-    Order.find({ userId }).session(session).lean(),
-    OrderGenerationItem.find({ userId, status: "completed" }).session(session).lean(),
-    RewardConfiguration.findById("default").session(session).lean(),
-    RewardAward.find({ userId }).select("milestoneDays").session(session).lean(),
-  ]);
+  // MongoDB sessions must execute transaction operations sequentially.
+  const orders = await Order.find({ userId }).session(session).lean();
+  const items = await OrderGenerationItem.find({ userId, status: "completed" }).session(session).lean();
+  const configuration = await RewardConfiguration.findById("default").session(session).lean();
+  const existingAwards = await RewardAward.find({ userId }).select("milestoneDays").session(session).lean();
   const runs = items.length
     ? await OrderGenerationRun.find({ _id: { $in: items.map((item) => item.runId) } }).select("_id businessDate").session(session).lean()
     : [];
   const runDates = new Map(runs.map((run) => [String(run._id), run.businessDate]));
-  const outcomes = new Map<string, { delivered: boolean; notDelivered: boolean; walletIneligible: boolean; pendingReview: boolean; scheduled: boolean; orderId?: mongoose.Types.ObjectId }>();
+  const outcomes = new Map<string, MutableStreakDayOutcome>();
   const entry = (date: string) => {
-    const current = outcomes.get(date) ?? { delivered: false, notDelivered: false, walletIneligible: false, pendingReview: false, scheduled: false };
+    const current = outcomes.get(date) ?? { delivered: false, notDelivered: false, failedScheduledDelivery: false, pendingReview: false, scheduled: false };
     outcomes.set(date, current);
     return current;
   };
@@ -75,10 +101,15 @@ export async function reconcileCustomerStreak(userId: mongoose.Types.ObjectId, s
     if (!businessDate) continue;
     const date = entry(businessDate);
     for (const result of item.subscriptionResults ?? []) {
-      if (result.outcome !== "skipped" || ["wallet_ineligible", "product_unavailable", "skipped_date", "paused"].includes(result.reason ?? "")) {
+      if (result.outcome === "skipped") {
+        const reason = result.reason as OrderGenerationSkipReason | undefined;
+        if (reason !== undefined && !ORDER_GENERATION_SKIP_REASONS.includes(reason)) {
+          throw new Error(`Unsupported order-generation skip reason: ${String(reason)}`);
+        }
+        applyGenerationSkipReason(date, reason);
+      } else {
         date.scheduled = true;
       }
-      if (result.outcome === "skipped" && result.reason === "wallet_ineligible") date.walletIneligible = true;
     }
   }
   const milestones: ConfiguredMilestone[] = (configuration?.milestones ?? [])

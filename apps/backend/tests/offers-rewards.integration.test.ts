@@ -130,9 +130,10 @@ integrationDescribe("Offers and rewards index integration", () => {
     const session = await mongoose.startSession();
     try {
       let result: T | undefined;
-      await session.withTransaction(async () => { result = await operation(session); });
-      if (result === undefined) throw new Error("Integration transaction did not return a result");
-      return result;
+      let completed = false;
+      await session.withTransaction(async () => { result = await operation(session); completed = true; });
+      if (!completed) throw new Error("Integration transaction did not complete");
+      return result as T;
     } finally {
       await session.endSession();
     }
@@ -463,13 +464,13 @@ integrationDescribe("Offers and rewards index integration", () => {
     const lowId = new mongoose.Types.ObjectId("100000000000000000000001");
     const highId = new mongoose.Types.ObjectId("100000000000000000000002");
     await Offer.create([
-      { _id: highId, name: "Tie later", type: "order_discount", status: "active", valueType: "fixed_paise", value: 250, eligibilityAudience: "all_customers", startsAt: start, endsAt: end, perCustomerUsageLimit: 1, createdBy: new mongoose.Types.ObjectId(), updatedBy: new mongoose.Types.ObjectId() },
-      { _id: lowId, name: "Tie first", type: "order_discount", status: "scheduled", valueType: "fixed_paise", value: 250, eligibilityAudience: "all_customers", startsAt: start, endsAt: end, perCustomerUsageLimit: 1, createdBy: new mongoose.Types.ObjectId(), updatedBy: new mongoose.Types.ObjectId() },
-      { name: "Already used", type: "order_discount", status: "active", valueType: "fixed_paise", value: 500, eligibilityAudience: "all_customers", startsAt: start, endsAt: end, perCustomerUsageLimit: 1, createdBy: new mongoose.Types.ObjectId(), updatedBy: new mongoose.Types.ObjectId() },
+      { _id: highId, name: "Tie later", type: "recharge_bonus", status: "active", valueType: "fixed_paise", value: 250, eligibilityAudience: "all_customers", startsAt: start, endsAt: end, perCustomerUsageLimit: 1, createdBy: new mongoose.Types.ObjectId(), updatedBy: new mongoose.Types.ObjectId() },
+      { _id: lowId, name: "Tie first", type: "recharge_bonus", status: "scheduled", valueType: "fixed_paise", value: 250, eligibilityAudience: "all_customers", startsAt: start, endsAt: end, perCustomerUsageLimit: 1, createdBy: new mongoose.Types.ObjectId(), updatedBy: new mongoose.Types.ObjectId() },
+      { name: "Already used", type: "recharge_bonus", status: "active", valueType: "fixed_paise", value: 500, eligibilityAudience: "all_customers", startsAt: start, endsAt: end, perCustomerUsageLimit: 1, createdBy: new mongoose.Types.ObjectId(), updatedBy: new mongoose.Types.ObjectId() },
     ]);
     const used = await Offer.findOne({ name: "Already used" }).lean();
     await OfferCustomerUsage.create({ offerId: used!._id, userId: consumer._id, usageCount: 1 });
-    const offers = await listEligibleConsumerOffers(String(consumer._id), "order", 1000);
+    const offers = await listEligibleConsumerOffers(String(consumer._id), "recharge", 1000);
     expect(offers).toHaveLength(2);
     expect(offers[0]).toMatchObject({ id: String(lowId), estimatedSavingsPaise: 250, selectedForTransaction: true });
     expect(offers[1]).toMatchObject({ id: String(highId), selectedForTransaction: false });
@@ -549,5 +550,30 @@ integrationDescribe("Offers and rewards index integration", () => {
     expect(await RewardAward.countDocuments({ userId: consumer._id, milestoneDays: 7 })).toBe(1);
     expect(await WalletTransaction.countDocuments({ userId: consumer._id, type: "reward_credit" })).toBe(1);
     expect((await Wallet.findOne({ userId: consumer._id }).lean())?.balancePaise).toBe(700);
+  });
+
+  it("rolls back the reward wallet credit when the award record write fails", async () => {
+    const consumer = await createConsumer();
+    await RewardConfiguration.create({ _id: "default", revision: 1, milestones: [
+      { deliveryCount: 1, rewardType: "wallet_credit", valuePaise: 500, enabled: true },
+    ] });
+    const deliveryDate = "2026-10-01";
+    const run = await OrderGenerationRun.create({ businessDate: deliveryDate, cutoffAt: new Date(`${deliveryDate}T14:30:00.000Z`), status: "completed" });
+    await Order.create({
+      userId: consumer._id, deliveryDate, generationRunId: run._id,
+      items: [{ subscriptionId: new mongoose.Types.ObjectId(), productId: new mongoose.Types.ObjectId(), productName: "Milk", productQuantity: 1, productUnit: "L", subscriptionQuantity: 1, unitPricePaise: 100, lineTotalPaise: 100 }],
+      subtotalAmountPaise: 100, discountAmountPaise: 0, totalAmountPaise: 100, deliveryStatus: "delivered", deliveredAt: new Date(`${deliveryDate}T01:00:00.000Z`),
+    });
+    const createAward = jest.spyOn(RewardAward, "create").mockRejectedValueOnce(new Error("forced reward award persistence failure"));
+    try {
+      await expect(inTransaction((session) => reconcileCustomerStreak(consumer._id, session)))
+        .rejects.toThrow("forced reward award persistence failure");
+    } finally {
+      createAward.mockRestore();
+    }
+    expect(await Wallet.findOne({ userId: consumer._id })).toBeNull();
+    expect(await WalletTransaction.countDocuments({ userId: consumer._id, type: "reward_credit" })).toBe(0);
+    expect(await RewardAward.countDocuments({ userId: consumer._id })).toBe(0);
+    expect(await CustomerStreak.countDocuments({ userId: consumer._id })).toBe(0);
   });
 });
