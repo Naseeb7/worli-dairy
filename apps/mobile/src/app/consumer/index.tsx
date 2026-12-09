@@ -1,4 +1,4 @@
-import { Link, useFocusEffect } from 'expo-router';
+import { Link, useFocusEffect, type Href } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
@@ -101,6 +101,8 @@ export default function ConsumerHome() {
       <View style={styles.actions}>
         <Link href="/consumer/catalog" asChild><ActionButton title="Browse catalogue" /></Link>
         <Link href="/consumer/create-subscription" asChild><ActionButton title="Create subscription" /></Link>
+        <Link href={'/consumer/add-on' as Href} asChild><ActionButton title="Schedule one-time add-on" /></Link>
+        <Link href={'/consumer/delivery-calendar' as Href} asChild><ActionButton title="Delivery calendar" /></Link>
       </View>
     </AppScreen>
   );

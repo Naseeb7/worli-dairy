@@ -1,4 +1,4 @@
-import { useRouter } from 'expo-router';
+import { useRouter, type Href } from 'expo-router';
 import { StyleSheet, View } from 'react-native';
 
 import { ActionButton } from '@/components/ui/action-button';
@@ -31,6 +31,8 @@ export default function ConsumerAccountScreen() {
         <Text variant="heading">{user.name}</Text>
         <Text>{user.phone}</Text>
       </View>
+      <ActionButton title="Delivery instructions" onPress={() => router.push('/consumer/delivery-instructions' as Href)} />
+      <ActionButton title="Delivery calendar" onPress={() => router.push('/consumer/delivery-calendar' as Href)} />
       <ActionButton title="Sign out" onPress={handleSignOut} />
     </AppScreen>
   );

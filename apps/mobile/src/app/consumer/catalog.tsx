@@ -1,4 +1,5 @@
 import { Link } from 'expo-router';
+import type { Href } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
@@ -53,6 +54,9 @@ export default function ConsumerCatalogueScreen() {
           <Link href={{ pathname: '/consumer/create-subscription', params: { productId: product._id } }} asChild>
             <ActionButton title="Subscribe" />
           </Link>
+          <Link href={{ pathname: '/consumer/add-on', params: { productId: product._id } } as unknown as Href} asChild>
+            <ActionButton title="Order once" style={StyleSheet.flatten(styles.secondaryButton)} />
+          </Link>
         </View>
       ))}
     </AppScreen>
@@ -63,4 +67,5 @@ const styles = StyleSheet.create({
   header: { gap: Spacing.two, paddingTop: Spacing.two },
   card: { padding: Spacing.three, borderWidth: 1, borderRadius: 14, gap: Spacing.three },
   productInfo: { gap: Spacing.one },
+  secondaryButton: { minHeight: 44 },
 });

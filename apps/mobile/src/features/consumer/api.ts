@@ -1,6 +1,12 @@
 import { apiRequest } from '@/services/api-client';
 
-import type { CreateRechargeResponseContract, RechargeContract } from '@worli-dairy/shared';
+import type {
+  ConsumerAddOnContract,
+  ConsumerCalendarEntry,
+  ConsumerDeliveryInstructionsContract,
+  CreateRechargeResponseContract,
+  RechargeContract,
+} from '@worli-dairy/shared';
 import type { Product, Subscription, SubscriptionFrequency, Wallet, WalletTransaction } from './types';
 
 export type CreateSubscriptionInput = {
@@ -15,6 +21,36 @@ export type UpdateSubscriptionInput = Partial<Pick<CreateSubscriptionInput, 'pro
 
 export async function listProducts(): Promise<Product[]> {
   const response = await apiRequest<Product[]>('/products');
+  return response.data;
+}
+
+export async function createConsumerAddOn(
+  accessToken: string,
+  input: { productId: string; quantity: number; idempotencyKey: string },
+): Promise<ConsumerAddOnContract> {
+  const response = await apiRequest<ConsumerAddOnContract>('/add-ons', {
+    method: 'POST', accessToken, body: input,
+  });
+  return response.data;
+}
+
+export async function listConsumerDeliveryCalendar(
+  accessToken: string,
+  from: string,
+  to: string,
+): Promise<ConsumerCalendarEntry[]> {
+  const query = new URLSearchParams({ from, to });
+  const response = await apiRequest<{ entries: ConsumerCalendarEntry[] }>(`/deliveries/calendar?${query}`, { accessToken });
+  return response.data.entries;
+}
+
+export async function updateConsumerDeliveryInstructions(
+  accessToken: string,
+  deliveryInstructions: string | null,
+): Promise<ConsumerDeliveryInstructionsContract> {
+  const response = await apiRequest<ConsumerDeliveryInstructionsContract>('/users/me/delivery-instructions', {
+    method: 'PATCH', accessToken, body: { deliveryInstructions },
+  });
   return response.data;
 }
 
