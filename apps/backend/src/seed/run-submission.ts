@@ -44,7 +44,7 @@ async function verifySubmissionData(): Promise<void> {
 
   const [productCount, consumerCount, riderCount, adminCount, activeSubscription, wallet, streak, historyCount, activeOfferCount, openRouteIds] = await Promise.all([
     Product.countDocuments(),
-    User.countDocuments({ role: "consumer", isActive: true, phone: /^900000\\d{4}$/ }),
+    User.countDocuments({ role: "consumer", isActive: true, phone: /^900000\d{4}$/ }),
     User.countDocuments({ role: "rider", isActive: true, phone: { $in: SUBMISSION_RIDER_PHONES.map(normalizePhone) } }),
     User.countDocuments({ role: "admin", isActive: true, phone: normalizePhone("9220000001") }),
     Subscription.findOne({ userId: consumer._id, status: "active" }).lean(),
@@ -92,7 +92,7 @@ async function verifySubmissionData(): Promise<void> {
   console.log("Submission seed verified:");
   console.log(`- Operational date: ${business.lastBusinessDate} (IST)`);
   console.log(`- Products: ${productCount}; consumers: ${consumerCount}; riders: ${riderCount}; Admin: ${adminCount}`);
-  console.log(`- Consumer ${SUBMISSION_CONSUMER_PHONE}: active subscription, positive wallet, ${streak.currentStreak}-day streak, ${historyCount} delivered history days`);
+  console.log(`- Consumer ${SUBMISSION_CONSUMER_PHONE}: active subscription, positive wallet, ${streak?.currentStreak ?? 0}-day streak, ${historyCount} delivered history days`);
   console.log(`- New consumer ${DEMO_NO_SUBSCRIPTION_PHONE}: no active subscription`);
   console.log(`- Active offers: ${activeOfferCount}; today's open routes: ${openRouteIds.filter(Boolean).length}`);
 }
