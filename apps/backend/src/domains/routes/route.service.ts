@@ -7,10 +7,12 @@ import {
   type RouteAssignmentAuditContract,
   type RouteStopsUpdatedContract,
   type RiderRouteStartContract,
+  type RiderAssignedRouteStateContract,
   type UnassignedOrderContract,
 } from "@worli-dairy/shared";
 import { AppError } from "../../middleware/error-handler";
 import { MAX_AUDIT_REASON_LENGTH } from "../../utils/validation-limits";
+import { instantAtBusinessTime } from "../../utils/business-time";
 import { Order } from "../orders/order.model";
 import { getActiveBusinessSettings } from "../settings/business-calendar.service";
 import { User } from "../users/user.model";
@@ -350,25 +352,52 @@ export async function startRiderRoute(routeId: string, riderId: string, now = ne
   const session = await mongoose.startSession();
   try {
     const started = await session.withTransaction(async () => {
-      const route = await RiderRoute.findOneAndUpdate(
+      const route = await RiderRoute.findOne({ _id: routeId, riderId, isActive: true }).session(session).lean();
+      if (!route) throw new AppError(403, API_ERROR_CODES.DELIVERY_NOT_ASSIGNED, "Route is not assigned to this rider");
+      const existingShift = await RiderRouteShift.findOne({ routeId, deliveryDate: settings.lastBusinessDate }).session(session).lean();
+      if (existingShift) return existingShift;
+
+      const lockoutAt = instantAtBusinessTime(settings.lastBusinessDate, settings.riderLockout, settings.timezone);
+      if (now.getTime() >= lockoutAt.getTime()) {
+        throw new AppError(409, API_ERROR_CODES.DELIVERY_ACTION_CONFLICT, "Routes cannot be started at or after the rider lockout");
+      }
+
+      const updatedRoute = await RiderRoute.updateOne(
         { _id: routeId, riderId, isActive: true },
         { $inc: { assignmentVersion: 1 } },
-        { returnDocument: "after", session },
-      ).lean();
-      if (!route) throw new AppError(403, API_ERROR_CODES.DELIVERY_NOT_ASSIGNED, "Route is not assigned to this rider");
-      const shift = await RiderRouteShift.findOneAndUpdate(
-        { routeId, deliveryDate: settings.lastBusinessDate },
-        { $setOnInsert: { routeId, deliveryDate: settings.lastBusinessDate, startedBy: riderId, startedAt: now } },
-        { upsert: true, returnDocument: "after", setDefaultsOnInsert: true, session },
-      ).lean();
-      if (!shift) throw new Error("Rider route start could not be recorded");
-      return shift;
+        { session },
+      );
+      if (updatedRoute.modifiedCount !== 1) throw new AppError(403, API_ERROR_CODES.DELIVERY_NOT_ASSIGNED, "Route is not assigned to this rider");
+      const [shift] = await RiderRouteShift.create([{
+        routeId,
+        deliveryDate: settings.lastBusinessDate,
+        startedBy: riderId,
+        startedAt: now,
+      }], { session });
+      return shift.toObject();
     });
     if (!started) throw new Error("Rider route start transaction did not complete");
     return { routeId: String(started.routeId), deliveryDate: started.deliveryDate, startedAt: started.startedAt.toISOString() };
   } finally {
     await session.endSession();
   }
+}
+
+export async function listTodayAssignedRouteStates(riderId: string, now = new Date()): Promise<RiderAssignedRouteStateContract[]> {
+  const settings = await getActiveBusinessSettings(now);
+  const routes = await RiderRoute.find({ riderId, isActive: true }).sort({ name: 1 }).select("_id name").lean();
+  if (routes.length === 0) return [];
+  const shifts = await RiderRouteShift.find({
+    routeId: { $in: routes.map((route) => route._id) },
+    deliveryDate: settings.lastBusinessDate,
+  }).select("routeId startedAt").lean();
+  const starts = new Map(shifts.map((shift) => [String(shift.routeId), shift.startedAt.toISOString()]));
+  return routes.map((route) => ({
+    routeId: String(route._id),
+    routeName: route.name,
+    deliveryDate: settings.lastBusinessDate,
+    ...(starts.has(String(route._id)) ? { startedAt: starts.get(String(route._id)) } : {}),
+  }));
 }
 
 export async function listRouteAssignmentAudits(input: { customerId?: string; orderId?: string }) {

@@ -60,6 +60,15 @@ async function synchronizePending(
       await repository.markAttempted(entry.orderId);
       try {
         const response = await send(entry.orderId, entry.request);
+        if (response.action.status === 'rejected' && !response.action.reviewDecision) {
+          await repository.markNeedsAttention(
+            entry.orderId,
+            'The backend rejected this action. The delivery stop remains unchanged; check its current status before taking further action.',
+            'DELIVERY_ACTION_REJECTED',
+          );
+          result.attention += 1;
+          break;
+        }
         await repository.acknowledge(entry.orderId, response);
         result.acknowledged += 1;
         break;

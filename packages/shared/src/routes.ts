@@ -26,6 +26,13 @@ export interface RiderRouteStartContract {
   startedAt: string;
 }
 
+export interface RiderAssignedRouteStateContract {
+  routeId: string;
+  routeName: string;
+  deliveryDate: string;
+  startedAt?: string;
+}
+
 export interface RouteAssignmentAuditContract {
   id: string;
   kind: "customer_assignment" | "order_reassignment";
@@ -42,6 +49,7 @@ export interface RiderProductLoadContract {
   productId: string;
   productName: string;
   productUnit: string;
+  packageCount: number;
   quantity: number;
 }
 

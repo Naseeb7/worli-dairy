@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Alert, Linking, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
-import { useFocusEffect } from 'expo-router';
 
 import type { DeliveryStopContract, RiderDeliveryActionRequestContract, RiderNotDeliveredReason } from '@worli-dairy/shared';
 import { RIDER_NOT_DELIVERED_REASONS } from '@worli-dairy/shared';
@@ -73,11 +72,7 @@ export default function RiderDeliveries() {
     }
   }, [accessToken, loadQueue, signOut, user]);
 
-  useFocusEffect(useCallback(() => { void refresh(); }, [refresh]));
-  useEffect(() => {
-    const interval = setInterval(() => { void refresh(false, true, true); }, 15000);
-    return () => clearInterval(interval);
-  }, [refresh]);
+  useEffect(() => { void refresh(); }, [refresh]);
 
   const queuedByOrder = useMemo(() => new Map(queue.map((item) => [item.orderId, item])), [queue]);
 

@@ -1,5 +1,6 @@
 import type {
   DeliveryStopContract,
+  RiderAssignedRouteStateContract,
   RiderDeliveryActionRequestContract,
   RiderDeliveryActionResultContract,
   RiderProductLoadContract,
@@ -16,6 +17,11 @@ export async function listTodayDeliveries(accessToken: string): Promise<Delivery
 export async function getTodayLoadSummary(accessToken: string): Promise<RiderProductLoadContract[]> {
   const response = await apiRequest<{ products: RiderProductLoadContract[] }>('/deliveries/today/load', { accessToken });
   return response.data.products;
+}
+
+export async function getTodayAssignedRoutes(accessToken: string): Promise<RiderAssignedRouteStateContract[]> {
+  const response = await apiRequest<{ routes: RiderAssignedRouteStateContract[] }>('/deliveries/routes/today', { accessToken });
+  return response.data.routes;
 }
 
 export async function startAssignedRoute(accessToken: string, routeId: string): Promise<RiderRouteStartContract> {

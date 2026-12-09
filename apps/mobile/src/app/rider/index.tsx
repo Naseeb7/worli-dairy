@@ -2,14 +2,14 @@ import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { Link } from 'expo-router';
 
-import type { DeliveryStopContract, RiderProductLoadContract } from '@worli-dairy/shared';
+import type { DeliveryStopContract, RiderAssignedRouteStateContract, RiderProductLoadContract } from '@worli-dairy/shared';
 import { ActionButton } from '@/components/ui/action-button';
 import { AppScreen } from '@/components/ui/app-screen';
 import { Text } from '@/components/ui/text';
 import { Spacing } from '@/constants/theme';
 import { isUnauthorizedError } from '@/features/auth/api';
 import { useSession } from '@/features/auth/session-context';
-import { getTodayLoadSummary, listTodayDeliveries, startAssignedRoute } from '@/features/rider/api';
+import { getTodayAssignedRoutes, getTodayLoadSummary, listTodayDeliveries, startAssignedRoute } from '@/features/rider/api';
 import { useTheme } from '@/hooks/use-theme';
 
 export default function RiderHome() {
@@ -17,6 +17,7 @@ export default function RiderHome() {
   const { accessToken, signOut } = useSession();
   const [stops, setStops] = useState<DeliveryStopContract[]>([]);
   const [load, setLoad] = useState<RiderProductLoadContract[]>([]);
+  const [routes, setRoutes] = useState<RiderAssignedRouteStateContract[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -28,12 +29,14 @@ export default function RiderHome() {
     setError(null);
     if (isPull) setRefreshing(true); else setLoading(true);
     try {
-      const [nextStops, nextLoad] = await Promise.all([
+      const [nextStops, nextLoad, nextRoutes] = await Promise.all([
         listTodayDeliveries(accessToken),
         getTodayLoadSummary(accessToken),
+        getTodayAssignedRoutes(accessToken),
       ]);
       setStops(nextStops);
       setLoad(nextLoad);
+      setRoutes(nextRoutes);
     } catch (cause) {
       if (isUnauthorizedError(cause)) signOut();
       setError(cause instanceof Error ? cause.message : 'Could not load today’s route.');
@@ -51,7 +54,8 @@ export default function RiderHome() {
     setActionMessage(null);
     try {
       const result = await startAssignedRoute(accessToken, routeId);
-      setActionMessage(`The server confirmed route start at ${new Date(result.startedAt).toLocaleTimeString()}.`);
+      setRoutes((current) => current.map((route) => route.routeId === routeId ? { ...route, startedAt: result.startedAt } : route));
+      setActionMessage(`Route started at ${new Date(result.startedAt).toLocaleTimeString()}.`);
     } catch (cause) {
       if (isUnauthorizedError(cause)) signOut();
       setActionMessage(cause instanceof Error ? cause.message : 'Could not start the route.');
@@ -60,12 +64,11 @@ export default function RiderHome() {
     }
   }
 
-  const routes = new Map<string, { name: string; remaining: number }>();
+  const openStopsByRoute = new Map<string, number>();
   for (const stop of stops) {
-    if (!stop.assignedRouteId) continue;
-    const route = routes.get(stop.assignedRouteId) ?? { name: stop.routeName ?? stop.assignedRouteId, remaining: 0 };
-    if (stop.deliveryStatus === 'open') route.remaining += 1;
-    routes.set(stop.assignedRouteId, route);
+    if (stop.assignedRouteId && stop.deliveryStatus === 'open') {
+      openStopsByRoute.set(stop.assignedRouteId, (openStopsByRoute.get(stop.assignedRouteId) ?? 0) + 1);
+    }
   }
 
   return (
@@ -79,17 +82,18 @@ export default function RiderHome() {
           <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
             <Text variant="heading">Product load</Text>
             {load.length === 0 ? <Text style={{ color: theme.textSecondary }}>No products are assigned for today.</Text> : load.map((product) => (
-              <Text key={product.productId}>{product.productName}: {product.quantity} {product.productUnit}</Text>
+              <Text key={product.productId}>{product.productName}: {product.packageCount} {product.packageCount === 1 ? 'pack' : 'packs'} · {formatNetQuantity(product.quantity, product.productUnit)}</Text>
             ))}
           </View>
           <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
             <Text variant="heading">Assigned routes</Text>
-            <Text variant="caption" style={{ color: theme.textSecondary }}>The API has no route-start status lookup after an app restart. Repeating start uses the same backend route-start workflow.</Text>
-            {routes.size === 0 ? <Text style={{ color: theme.textSecondary }}>No route assignment was returned for today. The current API requires an assigned route ID to start a route, so an empty route cannot be started here.</Text> : null}
-            {[...routes.entries()].map(([routeId, route]) => (
-              <View key={routeId} style={styles.route}>
-                <View style={styles.grow}><Text>{route.name}</Text><Text variant="caption" style={{ color: theme.textSecondary }}>{route.remaining} open stops</Text></View>
-                <ActionButton title={startingRoute === routeId ? 'Starting…' : 'Start route'} disabled={startingRoute !== null} onPress={() => void startRoute(routeId)} />
+            {routes.length === 0 ? <Text style={{ color: theme.textSecondary }}>No route assignment was returned for today.</Text> : null}
+            {routes.map((route) => (
+              <View key={route.routeId} style={styles.route}>
+                <View style={styles.grow}><Text>{route.routeName}</Text><Text variant="caption" style={{ color: theme.textSecondary }}>{openStopsByRoute.get(route.routeId) ?? 0} open stops</Text></View>
+                {route.startedAt
+                  ? <Text style={{ color: theme.primary }}>Route started</Text>
+                  : <ActionButton title={startingRoute === route.routeId ? 'Starting…' : 'Start route'} disabled={startingRoute !== null} onPress={() => void startRoute(route.routeId)} />}
               </View>
             ))}
             {actionMessage ? <Text style={{ color: theme.textSecondary }}>{actionMessage}</Text> : null}
@@ -99,6 +103,17 @@ export default function RiderHome() {
       ) : null}
     </AppScreen>
   );
+}
+
+function formatNetQuantity(quantity: number, unit: string): string {
+  const normalizedUnit = unit.trim().toLowerCase();
+  if (normalizedUnit === 'g' && quantity >= 1000) return `${formatQuantity(quantity / 1000)} kg`;
+  if (normalizedUnit === 'ml' && quantity >= 1000) return `${formatQuantity(quantity / 1000)} L`;
+  return `${formatQuantity(quantity)} ${unit}`;
+}
+
+function formatQuantity(quantity: number): string {
+  return Number.isInteger(quantity) ? String(quantity) : String(Number(quantity.toFixed(3)));
 }
 
 const styles = StyleSheet.create({

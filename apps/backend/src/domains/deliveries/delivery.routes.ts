@@ -6,7 +6,7 @@ import { authenticateOrderGenerationTrigger } from "../../middleware/authenticat
 import { getValidated, validateRequest } from "../../middleware/validate-request";
 import { sendSuccess } from "../../utils/api-response";
 import { MAX_AUDIT_REASON_LENGTH } from "../../utils/validation-limits";
-import { startRiderRoute } from "../routes/route.service";
+import { listTodayAssignedRouteStates, startRiderRoute } from "../routes/route.service";
 import { listConsumerDeliveryCalendar } from "./consumer-calendar.service";
 import {
   listPendingDeliveryReviews,
@@ -74,6 +74,9 @@ riderRouter.get("/today", async (req, res) => {
 });
 riderRouter.get("/today/load", async (req, res) => {
   sendSuccess(res, { products: await getTodayRiderLoadSummary(req.user!.id) });
+});
+riderRouter.get("/routes/today", async (req, res) => {
+  sendSuccess(res, { routes: await listTodayAssignedRouteStates(req.user!.id) });
 });
 riderRouter.post("/routes/:routeId/start", validateRequest(startRouteSchema), async (req, res) => {
   const { params } = getValidated<z.infer<typeof startRouteSchema>>(req);

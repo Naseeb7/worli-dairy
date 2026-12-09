@@ -107,6 +107,15 @@ async function lockoutForOrder(order: any) {
   return instantAtBusinessTime(order.deliveryDate, settings.riderLockout, settings.timezone);
 }
 
+async function deliveryWindowForOrder(order: any) {
+  const run = await OrderGenerationRun.findById(order.generationRunId).select("settingsSnapshot").lean();
+  const settings = run?.settingsSnapshot ?? DEFAULT_APP_SETTINGS;
+  return {
+    opensAt: instantAtBusinessTime(order.deliveryDate, "05:00", settings.timezone),
+    closesAt: instantAtBusinessTime(order.deliveryDate, settings.riderLockout, settings.timezone),
+  };
+}
+
 function conflict(message: string): AppError {
   return new AppError(409, API_ERROR_CODES.DELIVERY_ACTION_CONFLICT, message);
 }
@@ -141,6 +150,7 @@ export async function getTodayRiderLoadSummary(riderId: string, now = new Date()
         _id: "$items.productId",
         productName: { $first: "$items.productName" },
         productUnit: { $first: "$items.productUnit" },
+        packageCount: { $sum: "$items.subscriptionQuantity" },
         quantity: { $sum: { $multiply: ["$items.productQuantity", "$items.subscriptionQuantity"] } },
       },
     },
@@ -149,6 +159,7 @@ export async function getTodayRiderLoadSummary(riderId: string, now = new Date()
     productId: String(row._id),
     productName: row.productName,
     productUnit: row.productUnit,
+    packageCount: row.packageCount,
     quantity: row.quantity,
   })));
 }
@@ -192,7 +203,10 @@ export async function submitRiderDeliveryAction(
         throw new AppError(403, API_ERROR_CODES.DELIVERY_NOT_ASSIGNED, "Delivery stop is not assigned to this rider");
       }
 
-      const lockoutAt = await lockoutForOrder(order);
+      const { opensAt, closesAt: lockoutAt } = await deliveryWindowForOrder(order);
+      if (receivedAt.getTime() < opensAt.getTime()) {
+        throw conflict("Delivery actions are accepted from 05:00 in the business timezone");
+      }
       const onTime = receivedAt.getTime() < lockoutAt.getTime();
       if (onTime && order.deliveryStatus !== "open") {
         throw conflict("Delivery stop is no longer open");
@@ -203,6 +217,12 @@ export async function submitRiderDeliveryAction(
       }
 
       if (!onTime && order.deliveryStatus === "open") {
+        const missedStop = await Order.updateOne(
+          { _id: orderId, assignedRiderId: riderId, status: "scheduled", deliveryStatus: "open" },
+          { $set: { deliveryStatus: "not_delivered", notDeliveredReason: "missed delivery window" } },
+          { session },
+        );
+        if (missedStop.modifiedCount !== 1) throw conflict("Delivery stop changed while recording the missed window");
         await DeliveryAction.updateOne(
           { orderId, idempotencyKey: `missed-window:${orderId}` },
           { $setOnInsert: {
@@ -211,6 +231,24 @@ export async function submitRiderDeliveryAction(
           } },
           { upsert: true, session },
         );
+      }
+
+      if (!onTime) {
+        const [lateAction] = await DeliveryAction.create([{
+          orderId,
+          riderId,
+          source: "rider",
+          outcome: input.outcome,
+          reason: input.reason ?? "missed delivery window",
+          status: "rejected",
+          idempotencyKey: input.idempotencyKey,
+          ...(input.deviceTimestamp ? { deviceTimestamp: new Date(input.deviceTimestamp) } : {}),
+          serverReceivedAt: receivedAt,
+          effectiveAt: lockoutAt,
+          processedAt: receivedAt,
+          ...(input.gps ? { gps: input.gps } : {}),
+        }], { session });
+        return { action: lateAction.toObject(), replayed: false };
       }
 
       const [action] = await DeliveryAction.create([{
@@ -227,28 +265,20 @@ export async function submitRiderDeliveryAction(
         ...(input.gps ? { gps: input.gps } : {}),
       }], { session });
 
-      const nextStatus = onTime
-        ? input.outcome
-        : "pending_review";
-      const nextReason = input.outcome === "not_delivered" ? input.reason : (onTime ? undefined : "missed delivery window");
+      const nextStatus = input.outcome;
+      const nextReason = input.outcome === "not_delivered" ? input.reason : undefined;
       const orderUpdate = await Order.updateOne(
         {
           _id: orderId,
           assignedRiderId: riderId,
           status: "scheduled",
-          ...(onTime ? { deliveryStatus: "open" } : {
-            $or: [
-              { deliveryStatus: "open" },
-              { deliveryStatus: "not_delivered", notDeliveredReason: "missed delivery window" },
-            ],
-          }),
+          deliveryStatus: "open",
         },
         { $set: {
           deliveryStatus: nextStatus,
           ...(nextReason ? { notDeliveredReason: nextReason } : {}),
           ...(onTime && input.outcome === "delivered" ? { deliveredAt: receivedAt } : {}),
           ...(!nextReason && onTime ? { notDeliveredReason: null } : {}),
-          ...(!onTime ? { pendingDeliveryActionId: action._id } : {}),
         } },
         { session },
       );
@@ -261,7 +291,7 @@ export async function submitRiderDeliveryAction(
           ...(order.offerRedemptionId ? { offerRedemptionId: order.offerRedemptionId } : {}),
         });
       }
-      if (onTime) await reconcileCustomerStreak(order.userId, session);
+      await reconcileCustomerStreak(order.userId, session);
       return { action: action.toObject(), replayed: false };
     });
   } catch (error) {
