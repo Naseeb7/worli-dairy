@@ -123,7 +123,7 @@ export default function RiderDeliveries() {
     if (!user || !accessToken || busyOrderId) return;
     if (!isFreshOpenWindow(windowGuard.current)) {
       setError(windowGuard.current?.window.state === 'not_open'
-        ? 'Delivery actions open at 5:00 AM.'
+        ? 'Delivery actions open at 4:00 AM.'
         : windowGuard.current?.window.state === 'closed'
           ? 'The delivery window is closed. Refresh deliveries to see the latest status.'
           : 'The delivery window could not be verified. Refresh deliveries before recording an action.');
@@ -197,7 +197,7 @@ export default function RiderDeliveries() {
   return (
     <AppScreen scroll={false}>
       <Text style={{ color: theme.textSecondary }}>Stops are shown in their assigned order.</Text>
-      {deliveryWindow?.state === 'not_open' ? <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}><Text>Delivery actions open at 5:00 AM.</Text></View> : null}
+      {deliveryWindow?.state === 'not_open' ? <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}><Text>Delivery actions open at 4:00 AM.</Text></View> : null}
       {deliveryWindow?.state === 'closed' ? <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}><Text style={{ color: theme.danger }}>Delivery window closed. Remaining open deliveries are marked not delivered.</Text></View> : null}
       {!loading && (!deliveryWindow || windowExpired) ? <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}><Text style={{ color: theme.textSecondary }}>The delivery window could not be verified. Refresh deliveries before recording an action.</Text></View> : null}
       {loading ? <View style={styles.center}><ActivityIndicator /><Text>Loading deliveries…</Text></View> : null}

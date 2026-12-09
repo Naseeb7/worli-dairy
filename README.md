@@ -65,7 +65,7 @@ In-process scheduling runs only while the backend process is running. Keep the b
 These questions summarize decisions supplied for this project; they are not additional business rules.
 
 1. **When do subscription changes take effect?** Before 20:00 IST, tomorrow; at or after cutoff, the day after tomorrow.
-2. **When are daily deliveries expected?** The operating delivery cycle is 05:00–07:00 in the configured business timezone (default `Asia/Kolkata`).
+2. **When are daily deliveries expected?** The operating delivery cycle is 04:00–07:00 in the configured business timezone (default `Asia/Kolkata`).
 3. **What happens to an open stop at rider lockout?** It becomes Not Delivered with `missed delivery window`; the customer is not charged.
 4. **How are late offline delivery actions handled?** They enter Admin review and do not debit until approved; server receipt time is authoritative.
 5. **How is a customer assigned to a rider?** Admin-managed customer-to-rider/route mappings are snapshotted onto generated orders; there is no geographic optimization.
