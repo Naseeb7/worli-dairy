@@ -15,8 +15,9 @@ import { User } from "../users/user.model";
 import { RiderRoute } from "../routes/rider-route.model";
 import { WalletTransaction } from "../wallet/wallet.model";
 import { recordOfferRedemption, selectBestOrderOffer } from "../offers/offer.service";
-import { Order } from "./order.model";
+import { Order, type OrderLineSnapshot } from "./order.model";
 import { OrderGenerationItem, OrderGenerationRun } from "./order-generation.model";
+import { AddOn } from "./add-on.model";
 
 const MAX_ATTEMPTS_PER_CYCLE = 3;
 const RETRY_BACKOFF_MS = [1_000, 5_000] as const;
@@ -57,9 +58,17 @@ type SubscriptionResult = {
     lineTotalPaise: number;
   };
 };
+type AddOnSnapshotResult = {
+  addOnId: mongoose.Types.ObjectId;
+  productId: mongoose.Types.ObjectId;
+  outcome: "included" | "skipped";
+  reason?: "product_unavailable" | "wallet_ineligible";
+  productSnapshot?: OrderLineSnapshot;
+};
 
 type CustomerSnapshot = {
   subscriptionResults: SubscriptionResult[];
+  addOnResults: AddOnSnapshotResult[];
   walletBalancePaiseAtCutoff?: number;
   walletEligibleAtCutoff?: boolean;
 };
@@ -321,6 +330,7 @@ async function cutoffWalletBalance(userId: mongoose.Types.ObjectId, cutoffAt: Da
 async function buildCustomerSnapshot(
   userId: mongoose.Types.ObjectId,
   subscriptions: Array<Record<string, any>>,
+  addOns: Array<Record<string, any>>,
   deliveryDate: string,
   cutoffAt: Date,
 ): Promise<CustomerSnapshot> {
@@ -329,7 +339,10 @@ async function buildCustomerSnapshot(
     resolution: resolveSubscriptionForDate(subscription as unknown as SubscriptionScheduleSource, deliveryDate),
   }));
   const scheduled = resolved.filter(({ resolution }) => resolution.scheduled);
-  const productIds = [...new Set(scheduled.map(({ resolution }) => String(resolution.configuration.productId)))];
+  const productIds = [...new Set([
+    ...scheduled.map(({ resolution }) => String(resolution.configuration.productId)),
+    ...addOns.map((addOn) => String(addOn.productId)),
+  ])];
   const products = productIds.length
     ? await Product.find({ _id: { $in: productIds }, isActive: true }).lean()
     : [];
@@ -368,7 +381,29 @@ async function buildCustomerSnapshot(
   });
 
   const hasOrderLines = subscriptionResults.some(({ outcome }) => outcome === "included");
-  if (!hasOrderLines) return { subscriptionResults };
+  const addOnResults: AddOnSnapshotResult[] = addOns.map((addOn) => {
+    const productId = addOn.productId as mongoose.Types.ObjectId;
+    const product = activeProducts.get(String(productId));
+    if (!product) return { addOnId: addOn._id as mongoose.Types.ObjectId, productId, outcome: "skipped" as const, reason: "product_unavailable" as const };
+    const lineTotalPaise = product.pricePaise * addOn.quantity;
+    if (!Number.isSafeInteger(lineTotalPaise) || lineTotalPaise <= 0) throw new GenerationDataError("Add-on order line total is not a safe positive integer");
+    return {
+      addOnId: addOn._id as mongoose.Types.ObjectId,
+      productId,
+      outcome: "included" as const,
+      productSnapshot: {
+        addOnId: addOn._id as mongoose.Types.ObjectId,
+        productId,
+        productName: product.name,
+        productQuantity: product.quantity,
+        productUnit: product.unit,
+        subscriptionQuantity: addOn.quantity,
+        unitPricePaise: product.pricePaise,
+        lineTotalPaise,
+      },
+    };
+  });
+  if (!hasOrderLines && !addOnResults.some(({ outcome }) => outcome === "included")) return { subscriptionResults, addOnResults };
 
   const walletBalancePaiseAtCutoff = await cutoffWalletBalance(userId, cutoffAt);
   const walletEligibleAtCutoff = walletBalancePaiseAtCutoff > 0;
@@ -379,8 +414,15 @@ async function buildCustomerSnapshot(
         result.reason = "wallet_ineligible";
       }
     }
+    for (const result of addOnResults) {
+      if (result.outcome === "included") {
+        result.outcome = "skipped";
+        result.reason = "wallet_ineligible";
+        delete result.productSnapshot;
+      }
+    }
   }
-  return { subscriptionResults, walletBalancePaiseAtCutoff, walletEligibleAtCutoff };
+  return { subscriptionResults, addOnResults, walletBalancePaiseAtCutoff, walletEligibleAtCutoff };
 }
 
 async function getOrCreateItem(
@@ -429,6 +471,10 @@ async function completeWithoutOrder(
       { $set: { status: "completed", completedAt: new Date() } },
       { session },
     );
+    const skippedAddOns = (await OrderGenerationItem.findById(itemId).select("addOnResults").session(session).lean())?.addOnResults ?? [];
+    for (const result of skippedAddOns as Array<{ addOnId: mongoose.Types.ObjectId; reason?: string }>) {
+      await AddOn.updateOne({ _id: result.addOnId, status: "pending" }, { $set: { status: result.reason ?? "product_unavailable" } }, { session });
+    }
   });
 }
 
@@ -438,12 +484,30 @@ async function createOrderAndCompleteItem(
   runId: mongoose.Types.ObjectId,
   lease: GenerationLease,
 ): Promise<void> {
-  const lineItems = item.subscriptionResults
+  const reconcileAddOns = async (session: mongoose.ClientSession, orderId: mongoose.Types.ObjectId) => {
+    for (const result of (item.addOnResults ?? []) as Array<{ addOnId: mongoose.Types.ObjectId; outcome: string; reason?: string }>) {
+      await AddOn.updateOne(
+        { _id: result.addOnId, status: "pending" },
+        {
+          $set: {
+            status: result.outcome === "included" ? "included" : result.reason ?? "product_unavailable",
+            ...(result.outcome === "included" ? { orderId } : {}),
+          },
+        },
+        { session },
+      );
+    }
+  };
+  const lineItems: OrderLineSnapshot[] = item.subscriptionResults
     .filter((result: SubscriptionResult) => result.outcome === "included" && result.productSnapshot)
     .map((result: SubscriptionResult) => result.productSnapshot);
+  const addOnLineItems = (item.addOnResults ?? [])
+    .filter((result: any) => result.outcome === "included" && result.productSnapshot)
+    .map((result: any) => result.productSnapshot);
+  lineItems.push(...addOnLineItems);
   if (lineItems.length === 0) return completeWithoutOrder(runId, item._id, lease);
 
-  const subtotalAmountPaise = lineItems.reduce((total: number, line: NonNullable<SubscriptionResult["productSnapshot"]>) => total + line.lineTotalPaise, 0);
+  const subtotalAmountPaise = lineItems.reduce((total, line) => total + line.lineTotalPaise, 0);
   if (!Number.isSafeInteger(subtotalAmountPaise) || subtotalAmountPaise <= 0) {
     throw new GenerationDataError("Order total is not a safe positive integer");
   }
@@ -463,6 +527,7 @@ async function createOrderAndCompleteItem(
 
           const existingOrder = await Order.findOne({ userId: item.userId, deliveryDate }).session(session).lean();
           if (existingOrder) {
+            await reconcileAddOns(session, existingOrder._id);
             await OrderGenerationItem.updateOne(
               { _id: item._id, status: "pending" },
               { $set: { status: "completed", orderId: existingOrder._id, completedAt: new Date() } },
@@ -533,6 +598,13 @@ async function createOrderAndCompleteItem(
             { session },
           );
           if (completion.modifiedCount !== 1) throw new Error("Generation result changed while creating the order");
+          for (const result of (item.addOnResults ?? []) as Array<{ addOnId: mongoose.Types.ObjectId; outcome: string; reason?: string }>) {
+            await AddOn.updateOne(
+              { _id: result.addOnId, status: "pending" },
+              { $set: { status: result.outcome === "included" ? "included" : result.reason ?? "product_unavailable", ...(result.outcome === "included" ? { orderId: order._id } : {}) } },
+              { session },
+            );
+          }
         });
         return;
       } catch (error) {
@@ -549,11 +621,14 @@ async function createOrderAndCompleteItem(
 
       const existingOrder = await Order.findOne({ userId: item.userId, deliveryDate }).lean();
       if (existingOrder) {
-        await lease.withFencedTransaction(async (session) => OrderGenerationItem.updateOne(
+        await lease.withFencedTransaction(async (session) => {
+          await reconcileAddOns(session, existingOrder._id);
+          await OrderGenerationItem.updateOne(
             { _id: item._id, runId, status: "pending" },
             { $set: { status: "completed", orderId: existingOrder._id, completedAt: new Date() } },
             { session },
-          ));
+          );
+        });
         const linkedItem = await OrderGenerationItem.findById(item._id).lean();
         if (linkedItem?.status === "completed") return;
       }
@@ -566,6 +641,7 @@ async function processCustomer(
   runId: mongoose.Types.ObjectId,
   userId: mongoose.Types.ObjectId,
   subscriptions: Array<Record<string, any>>,
+  addOns: Array<Record<string, any>>,
   deliveryDate: string,
   cutoffAt: Date,
   lease: GenerationLease,
@@ -575,7 +651,7 @@ async function processCustomer(
   if (item.status === "failed") throw new Error(item.failureSummary ?? "Generation result requires Admin attention");
 
   if (!item.snapshotReady) {
-    const snapshot = await buildCustomerSnapshot(userId, subscriptions, deliveryDate, cutoffAt);
+    const snapshot = await buildCustomerSnapshot(userId, subscriptions, addOns, deliveryDate, cutoffAt);
     item = await persistItemSnapshot(runId, item._id, snapshot, lease);
     if (!item) throw new Error("Generation result could not be reloaded after snapshotting");
     if (item.status === "completed") return;
@@ -617,6 +693,7 @@ async function processAttempt(
     status: { $in: ["active", "product_unavailable"] },
     startDate: { $lte: deliveryDate },
   }).lean();
+  const addOns = await AddOn.find({ deliveryDate, status: "pending" }).lean();
   const byUser = new Map<string, Array<Record<string, any>>>();
   for (const subscription of subscriptions) {
     const userId = String(subscription.userId);
@@ -624,12 +701,20 @@ async function processAttempt(
     items.push(subscription);
     byUser.set(userId, items);
   }
+  const addOnsByUser = new Map<string, Array<Record<string, any>>>();
+  for (const addOn of addOns) {
+    const userId = String(addOn.userId);
+    if (!byUser.has(userId)) byUser.set(userId, []);
+    const items = addOnsByUser.get(userId) ?? [];
+    items.push(addOn);
+    addOnsByUser.set(userId, items);
+  }
 
   const transientErrors: unknown[] = [];
   const permanentErrors: unknown[] = [];
   for (const [userId, userSubscriptions] of byUser) {
     try {
-      await processCustomer(runId, new mongoose.Types.ObjectId(userId), userSubscriptions, deliveryDate, cutoffAt, lease);
+      await processCustomer(runId, new mongoose.Types.ObjectId(userId), userSubscriptions, addOnsByUser.get(userId) ?? [], deliveryDate, cutoffAt, lease);
     } catch (error) {
       if (error instanceof LeaseLostError) throw error;
       if (isDuplicateKeyError(error)) {

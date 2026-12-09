@@ -61,7 +61,8 @@ function deliveryActionDto(action: any): DeliveryActionContract {
 
 function orderLines(order: any) {
   return order.items.map((item: any) => ({
-    subscriptionId: String(item.subscriptionId),
+    ...(item.subscriptionId ? { subscriptionId: String(item.subscriptionId) } : {}),
+    ...(item.addOnId ? { addOnId: String(item.addOnId) } : {}),
     productId: String(item.productId),
     productName: item.productName,
     productQuantity: item.productQuantity,

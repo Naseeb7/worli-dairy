@@ -22,7 +22,8 @@ export async function listOrdersForDate(deliveryDate: string): Promise<OrderCont
     userId: String(order.userId),
     deliveryDate: order.deliveryDate,
     items: order.items.map((item: any) => ({
-      subscriptionId: String(item.subscriptionId),
+      ...(item.subscriptionId ? { subscriptionId: String(item.subscriptionId) } : {}),
+      ...(item.addOnId ? { addOnId: String(item.addOnId) } : {}),
       productId: String(item.productId),
       productName: item.productName,
       productQuantity: item.productQuantity,

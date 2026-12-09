@@ -7,6 +7,7 @@ import { getValidated, validateRequest } from "../../middleware/validate-request
 import { sendSuccess } from "../../utils/api-response";
 import { MAX_AUDIT_REASON_LENGTH } from "../../utils/validation-limits";
 import { startRiderRoute } from "../routes/route.service";
+import { listConsumerDeliveryCalendar } from "./consumer-calendar.service";
 import {
   listPendingDeliveryReviews,
   listDeliveryActionHistory,
@@ -20,6 +21,7 @@ import {
 const riderRouter = Router();
 const adminRouter = Router();
 const internalRouter = Router();
+const consumerRouter = Router();
 const orderId = z.string().regex(/^[a-f\d]{24}$/i);
 const gpsSchema = z.object({
   latitude: z.number().min(-90).max(90),
@@ -55,6 +57,16 @@ const reviewSchema = z.object({
 });
 const actionHistorySchema = z.object({ params: z.object({ orderId }) });
 const startRouteSchema = z.object({ params: z.object({ routeId: z.string().regex(/^[a-f\d]{24}$/i) }) });
+const calendarDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => {
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+});
+const calendarSchema = z.object({ query: z.object({ from: calendarDate, to: calendarDate }).strict() });
+
+consumerRouter.get("/calendar", authenticate, authorizeRole("consumer"), validateRequest(calendarSchema), async (req, res) => {
+  const { query } = getValidated<z.infer<typeof calendarSchema>>(req);
+  sendSuccess(res, { entries: await listConsumerDeliveryCalendar(req.user!.id, query.from, query.to) });
+});
 
 riderRouter.use(authenticate, authorizeRole("rider"));
 riderRouter.get("/today", async (req, res) => {
@@ -92,5 +104,6 @@ internalRouter.post("/delivery-lockout", authenticateOrderGenerationTrigger, asy
 });
 
 export const riderDeliveryRoutes = riderRouter;
+export const consumerDeliveryRoutes = consumerRouter;
 export const adminDeliveryRoutes = adminRouter;
 export const internalDeliveryRoutes = internalRouter;

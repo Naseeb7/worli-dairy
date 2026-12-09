@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 import { randomUUID } from "node:crypto";
 import { env } from "../src/config/env";
 import { Order } from "../src/domains/orders/order.model";
+import { AddOn } from "../src/domains/orders/add-on.model";
 import { OrderGenerationItem, OrderGenerationRun } from "../src/domains/orders/order-generation.model";
 import {
   assertBackfillEligible, backfillMissedOrderGeneration, generateOrders, generationContextAt,
@@ -19,6 +20,7 @@ import { OfferCustomerUsage } from "../src/domains/offers/offer-customer-usage.m
 import { OfferRedemption } from "../src/domains/offers/offer-redemption.model";
 import { addBusinessDays, businessTimeAt, instantAtBusinessTime } from "../src/utils/business-time";
 import { calculateAppliedOfferAmountPaise } from "../src/domains/offers/offer.service";
+import { createConsumerAddOn } from "../src/domains/orders/add-on.service";
 
 const runIntegration = process.env.RUN_ORDER_GENERATION_INTEGRATION_TESTS === "true";
 const integrationDescribe = runIntegration ? describe : describe.skip;
@@ -97,13 +99,13 @@ integrationDescribe("order generation integration", () => {
     await mongoose.connect(env.MONGODB_URI, { dbName: `worli_order_test_${randomUUID().slice(0, 8)}` });
     await Promise.all([
       User.init(), RiderRoute.init(), Product.init(), Settings.init(), SettingsRevision.init(), BusinessCutoffEvent.init(), Subscription.init(), Wallet.init(), WalletTransaction.init(),
-      Order.init(), OrderGenerationRun.init(), OrderGenerationItem.init(), Offer.init(), OfferCustomerUsage.init(), OfferRedemption.init(),
+      Order.init(), OrderGenerationRun.init(), OrderGenerationItem.init(), AddOn.init(), Offer.init(), OfferCustomerUsage.init(), OfferRedemption.init(),
     ]);
   });
 
   afterEach(async () => {
     await Promise.all([
-      Order.deleteMany({}), OrderGenerationItem.deleteMany({}), OrderGenerationRun.deleteMany({}),
+      Order.deleteMany({}), AddOn.deleteMany({}), OrderGenerationItem.deleteMany({}), OrderGenerationRun.deleteMany({}),
       OfferRedemption.deleteMany({}), OfferCustomerUsage.deleteMany({}), Offer.deleteMany({}),
       WalletTransaction.deleteMany({}), Wallet.deleteMany({}), Subscription.deleteMany({}), Product.deleteMany({}), RiderRoute.deleteMany({}),
       BusinessCutoffEvent.deleteMany({}), SettingsRevision.deleteMany({}), Settings.deleteMany({}), User.deleteMany({}),
@@ -245,6 +247,100 @@ integrationDescribe("order generation integration", () => {
     expect((await Subscription.findById(unavailableSub._id).lean())?.status).toBe("active");
   });
 
+  it("creates idempotent cutoff-eligible add-ons and snapshots them into the existing order generation flow", async () => {
+    const product = await Product.create({ name: "One-time Yogurt", pricePaise: 225, quantity: 2, unit: "cup", isActive: true });
+    const user = await createConsumer("Add-on Only Consumer");
+    const targetDate = addBusinessDays(deliveryDate, 1);
+    const addOnCutoff = instantAtBusinessTime(deliveryDate, "20:00", "Asia/Kolkata");
+    const wallet = await Wallet.create({ userId: user._id, balancePaise: 1 });
+    await createLedgerEntry(user._id, wallet._id, {
+      id: "addon-cutoff-credit", delta: 1, balanceAfter: 1, createdAt: new Date(addOnCutoff.getTime() - 1),
+    });
+
+    const [first, concurrentReplay] = await Promise.all([
+      createConsumerAddOn(String(user._id), { productId: String(product._id), quantity: 3, idempotencyKey: "yogurt-once" }, triggerAt),
+      createConsumerAddOn(String(user._id), { productId: String(product._id), quantity: 3, idempotencyKey: "yogurt-once" }, triggerAt),
+    ]);
+    const replay = await createConsumerAddOn(String(user._id), { productId: String(product._id), quantity: 3, idempotencyKey: "yogurt-once" }, triggerAt);
+    expect(first).toMatchObject({ deliveryDate: targetDate, status: "pending" });
+    expect(concurrentReplay.id).toBe(first.id);
+    expect(replay).toMatchObject({ id: first.id, replayed: true });
+    await expect(createConsumerAddOn(String(user._id), { productId: String(product._id), quantity: 4, idempotencyKey: "yogurt-once" }, triggerAt))
+      .rejects.toMatchObject({ statusCode: 409, code: "IDEMPOTENCY_KEY_CONFLICT" });
+
+    const generated = await generateOrders(new Date(addOnCutoff.getTime() + 5 * 60_000));
+    const order = await Order.findOne({ userId: user._id, deliveryDate: targetDate }).lean();
+    const savedAddOn = await AddOn.findById(first.id).lean();
+    expect(generated.run).toMatchObject({ businessDate: targetDate, status: "completed" });
+    expect(order).toMatchObject({
+      userId: user._id,
+      deliveryDate: targetDate,
+      subtotalAmountPaise: 675,
+      discountAmountPaise: 0,
+      totalAmountPaise: 675,
+      items: [{ addOnId: new mongoose.Types.ObjectId(first.id), productId: product._id, subscriptionQuantity: 3, lineTotalPaise: 675 }],
+    });
+    expect(savedAddOn).toMatchObject({ status: "included", orderId: order?._id });
+    expect((await Wallet.findById(wallet._id).lean())?.balancePaise).toBe(1);
+  }, 20_000);
+
+  it("applies the persisted IST cutoff boundary to one-time add-on delivery dates", async () => {
+    const yesterdayCutoff = instantAtBusinessTime(addBusinessDays(localDate, -1), "20:00", "Asia/Kolkata");
+    const todayCutoff = instantAtBusinessTime(localDate, "20:00", "Asia/Kolkata");
+    await Settings.updateOne({ _id: "app" }, { $set: {
+      calendarInitialized: true,
+      lastCutoffAt: yesterdayCutoff,
+      lastBusinessDate: localDate,
+      calendarSequence: 1,
+      subscriptionCutoff: "20:00",
+      riderLockout: "07:00",
+      timezone: "Asia/Kolkata",
+    } });
+    await SettingsRevision.create({ revision: 0, effectiveAt: new Date(0), subscriptionCutoff: "20:00", riderLockout: "07:00", timezone: "Asia/Kolkata" });
+    await BusinessCutoffEvent.create({ cutoffAt: yesterdayCutoff, deliveryDate: localDate, settingsRevision: 0, isAnchor: true });
+    const user = await createConsumer("Cutoff Add-on Consumer");
+    const products = await Product.create([
+      { name: "Before Cutoff Add-on", pricePaise: 100, quantity: 1, unit: "each", isActive: true },
+      { name: "At Cutoff Add-on", pricePaise: 100, quantity: 1, unit: "each", isActive: true },
+      { name: "After Cutoff Add-on", pricePaise: 100, quantity: 1, unit: "each", isActive: true },
+    ]);
+    const before = await createConsumerAddOn(String(user._id), { productId: String(products[0]._id), quantity: 1, idempotencyKey: "cutoff-before" }, new Date(todayCutoff.getTime() - 1));
+    const at = await createConsumerAddOn(String(user._id), { productId: String(products[1]._id), quantity: 1, idempotencyKey: "cutoff-at" }, todayCutoff);
+    const after = await createConsumerAddOn(String(user._id), { productId: String(products[2]._id), quantity: 1, idempotencyKey: "cutoff-after" }, new Date(todayCutoff.getTime() + 1));
+
+    expect(before.deliveryDate).toBe(addBusinessDays(localDate, 1));
+    expect(at.deliveryDate).toBe(addBusinessDays(localDate, 2));
+    expect(after.deliveryDate).toBe(addBusinessDays(localDate, 2));
+  }, 20_000);
+
+  it("skips add-ons for inactive products and records wallet-ineligible add-on dates without an order", async () => {
+    const inactiveProduct = await Product.create({ name: "Unavailable Add-on", pricePaise: 100, quantity: 1, unit: "each", isActive: true });
+    const inactiveUser = await createConsumer("Inactive Add-on Consumer");
+    const unavailable = await createConsumerAddOn(String(inactiveUser._id), {
+      productId: String(inactiveProduct._id), quantity: 1, idempotencyKey: "inactive-addon",
+    }, triggerAt);
+    await Product.updateOne({ _id: inactiveProduct._id }, { $set: { isActive: false } });
+    await expect(createConsumerAddOn(String(inactiveUser._id), {
+      productId: String(inactiveProduct._id), quantity: 1, idempotencyKey: "now-inactive-addon",
+    }, triggerAt)).rejects.toMatchObject({ statusCode: 422, code: "PRODUCT_UNAVAILABLE" });
+    await expect(createConsumerAddOn(String(inactiveUser._id), {
+      productId: String(new mongoose.Types.ObjectId()), quantity: 1, idempotencyKey: "missing-addon",
+    }, triggerAt)).rejects.toMatchObject({ statusCode: 422, code: "PRODUCT_UNAVAILABLE" });
+
+    const noWalletProduct = await Product.create({ name: "Wallet Excluded Add-on", pricePaise: 100, quantity: 1, unit: "each", isActive: true });
+    const excludedUser = await createConsumer("No Wallet Add-on Consumer");
+    const excluded = await createConsumerAddOn(String(excludedUser._id), {
+      productId: String(noWalletProduct._id), quantity: 1, idempotencyKey: "wallet-excluded-addon",
+    }, triggerAt);
+    const cutoff = instantAtBusinessTime(deliveryDate, "20:00", "Asia/Kolkata");
+    await generateOrders(new Date(cutoff.getTime() + 5 * 60_000));
+
+    expect(await AddOn.findById(unavailable.id).lean()).toMatchObject({ status: "product_unavailable" });
+    expect(await AddOn.findById(excluded.id).lean()).toMatchObject({ status: "wallet_ineligible" });
+    expect(await Order.findOne({ userId: inactiveUser._id, deliveryDate: addBusinessDays(deliveryDate, 1) }).lean()).toBeNull();
+    expect(await Order.findOne({ userId: excludedUser._id, deliveryDate: addBusinessDays(deliveryDate, 1) }).lean()).toBeNull();
+  }, 20_000);
+
   it("applies the greatest actual discount and breaks ties by ascending offer ID", async () => {
     const product = await Product.create({ name: "Offer Selection Milk", pricePaise: 500, quantity: 1, unit: "L", isActive: true });
     const user = await createConsumer("Offer Selection Consumer");
@@ -352,7 +448,7 @@ integrationDescribe("order generation integration", () => {
     expect(await OfferCustomerUsage.findOne({ offerId: offer._id, userId: user._id }).lean()).toBeNull();
   });
 
-  it("leaves an existing order unchanged and does not redeem an offer for it", async () => {
+  it("reconciles pending add-ons to an existing order without changing its lines or final add-on states", async () => {
     const product = await Product.create({ name: "Existing Order Milk", pricePaise: 500, quantity: 1, unit: "L", isActive: true });
     const user = await createConsumer("Existing Order Consumer");
     const subscription = await createSubscription(user._id, product._id);
@@ -379,12 +475,35 @@ integrationDescribe("order generation integration", () => {
       status: "scheduled",
       deliveryStatus: "open",
     });
+    const pendingAddOn = await AddOn.create({
+      userId: user._id,
+      productId: product._id,
+      quantity: 1,
+      deliveryDate,
+      idempotencyKey: "existing-order-addon",
+      status: "pending",
+    });
+    const finalAddOn = await AddOn.create({
+      userId: user._id,
+      productId: product._id,
+      quantity: 1,
+      deliveryDate,
+      idempotencyKey: "existing-order-final-addon",
+      status: "product_unavailable",
+    });
 
     await generateOrders(triggerAt);
     const unchanged = await Order.findById(legacyOrder._id).lean();
     expect(unchanged?.totalAmountPaise).toBe(1000);
+    expect(unchanged?.items).toHaveLength(1);
     expect(unchanged?.offerRedemptionId).toBeUndefined();
     expect(await OfferRedemption.countDocuments({ transactionType: "order", transactionId: legacyOrder._id })).toBe(0);
+    expect(await AddOn.findById(pendingAddOn._id).lean()).toMatchObject({ status: "included", orderId: legacyOrder._id });
+    const unchangedFinalAddOn = await AddOn.findById(finalAddOn._id).lean();
+    expect(unchangedFinalAddOn?.status).toBe("product_unavailable");
+    expect(unchangedFinalAddOn).not.toHaveProperty("orderId");
+    expect(await OrderGenerationItem.findOne({ runId: (await OrderGenerationRun.findOne({ businessDate: deliveryDate }).lean())?._id, userId: user._id }).lean())
+      .toMatchObject({ status: "completed", orderId: legacyOrder._id });
   });
 
   it("gates scheduler creation before cutoff and only backfills the latest missing date once", async () => {
@@ -505,7 +624,7 @@ integrationDescribe("order generation integration", () => {
     expect(order).toMatchObject({ totalAmountPaise: 1400, items: [{ unitPricePaise: 700 }] });
     expect((await Order.countDocuments({ deliveryDate }))).toBe(2);
     expect(await OrderGenerationItem.findOne({ runId: failed.run?._id, userId: completedUser._id, status: "completed" })).not.toBeNull();
-  }, 15_000);
+  }, 30_000);
 
   it("allows Admin retry after permanent subscription data is corrected", async () => {
     const product = await Product.create({ name: "Corrected Subscription Milk", pricePaise: 500, quantity: 1, unit: "L", isActive: true });
