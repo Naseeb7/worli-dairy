@@ -19,6 +19,116 @@ test('business-date validation requires a real explicitly entered calendar date'
   assert.equal(isValidDate(''), false);
 });
 
+test('Admin FA-3 APIs use existing routes, contracts, bodies and response envelopes', async (t) => {
+  const originalBaseUrl = process.env.EXPO_PUBLIC_API_BASE_URL;
+  const originalFetch = globalThis.fetch;
+  process.env.EXPO_PUBLIC_API_BASE_URL = 'http://localhost:5000';
+  const calls = [];
+  const activeProduct = { _id: 'product-1', name: 'Milk', description: '', pricePaise: 10000, quantity: 1, unit: 'L', isActive: true };
+  const inactiveProduct = { ...activeProduct, isActive: false, pricePaise: 10500 };
+  const responseData = [
+    { deliveryDate: '2026-12-10', locked: false, generationStatus: 'not_started', ready: false, products: [], skipped: { subscriptions: 0, addOns: 0 } },
+    { customers: [{ id: 'customer-1', name: 'Sam', phone: '1234567890', isActive: true, createdAt: '2026-01-01T00:00:00.000Z' }] },
+    { id: 'customer-1', name: 'Sam', phone: '1234567890', isActive: true, createdAt: '2026-01-01T00:00:00.000Z', walletBalancePaise: 25000, subscriptions: [] },
+    { id: 'rider-1', name: 'Rider One', phone: '1234567890', role: 'rider', isActive: true, createdAt: '2026-01-02T00:00:00.000Z' },
+    { deliveryDate: '2026-12-09', updatedAt: '2026-12-09T05:00:00.000Z', routes: [{ routeId: 'route-1', routeName: 'North', riderId: 'rider-1', riderName: 'Rider One', delivered: 2, pending: 3, notDelivered: 1 }] },
+    [activeProduct],
+    { ...activeProduct, _id: 'product-2', name: 'Curd' },
+    inactiveProduct,
+  ];
+  globalThis.fetch = async (url, options) => {
+    calls.push({ url: String(url), options });
+    return new Response(JSON.stringify({ success: true, data: responseData[calls.length - 1] }), { status: 200 });
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    if (originalBaseUrl === undefined) delete process.env.EXPO_PUBLIC_API_BASE_URL;
+    else process.env.EXPO_PUBLIC_API_BASE_URL = originalBaseUrl;
+  });
+
+  const clientSource = await readFile(new URL('../../services/api-client.ts', import.meta.url), 'utf8');
+  const clientUrl = `data:text/javascript;base64,${Buffer.from(ts.transpileModule(clientSource, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText).toString('base64')}`;
+  const apiSource = await readFile(new URL('./api.ts', import.meta.url), 'utf8');
+  const api = await importTypeScriptSource(apiSource.replace("'@/services/api-client'", JSON.stringify(clientUrl)));
+
+  assert.equal((await api.getTomorrowDemand('admin-token')).ready, false);
+  assert.equal((await api.listAdminCustomers('admin-token'))[0].id, 'customer-1');
+  assert.equal((await api.getAdminCustomer('admin-token', 'customer-1')).walletBalancePaise, 25000);
+  assert.equal((await api.createAdminRider('admin-token', { name: 'Rider One', phone: '1234567890' })).role, 'rider');
+  assert.equal((await api.getRouteDeliveryStatus('admin-token')).routes[0].pending, 3);
+  assert.deepEqual(await api.listAdminProducts('admin-token'), [activeProduct]);
+  assert.equal((await api.createAdminProduct('admin-token', { name: 'Curd', description: '', pricePaise: 10000, quantity: 1, unit: 'L', isActive: true })).name, 'Curd');
+  assert.equal((await api.updateAdminProduct('admin-token', 'product-1', { pricePaise: 10500, isActive: false })).isActive, false);
+
+  assert.deepEqual(calls.map(({ url }) => url), [
+    'http://localhost:5000/admin/demand/tomorrow',
+    'http://localhost:5000/admin/customers',
+    'http://localhost:5000/admin/customers/customer-1',
+    'http://localhost:5000/admin/riders',
+    'http://localhost:5000/admin/routes/delivery-status',
+    'http://localhost:5000/products',
+    'http://localhost:5000/products',
+    'http://localhost:5000/products/product-1',
+  ]);
+  assert.deepEqual(JSON.parse(calls[3].options.body), { name: 'Rider One', phone: '1234567890' });
+  assert.deepEqual(JSON.parse(calls[6].options.body), { name: 'Curd', description: '', pricePaise: 10000, quantity: 1, unit: 'L', isActive: true });
+  assert.deepEqual(JSON.parse(calls[7].options.body), { pricePaise: 10500, isActive: false });
+  for (const call of calls) assert.equal(call.options.headers.get('Authorization'), 'Bearer admin-token');
+});
+
+test('FA-3 Admin screens expose backend-driven loading, empty, error and incomplete-data states', async () => {
+  const demand = await readFile(new URL('../../app/admin/demand.tsx', import.meta.url), 'utf8');
+  const customers = await readFile(new URL('../../app/admin/customers.tsx', import.meta.url), 'utf8');
+  const customer = await readFile(new URL('../../app/admin/customer/[id].tsx', import.meta.url), 'utf8');
+  const riders = await readFile(new URL('../../app/admin/riders.tsx', import.meta.url), 'utf8');
+  const routes = await readFile(new URL('../../app/admin/routes-status.tsx', import.meta.url), 'utf8');
+  const catalog = await readFile(new URL('../../app/admin/catalog.tsx', import.meta.url), 'utf8');
+  for (const source of [demand, customers, customer, riders, routes, catalog]) {
+    assert.match(source, /isUnauthorizedError\(cause\)/);
+    assert.match(source, /StatePanel kind="error"/);
+  }
+  assert.match(demand, /!demand\.ready/);
+  assert.match(demand, /demand\.skipped\.subscriptions/);
+  assert.match(customers, /No customers/);
+  assert.match(customer, /walletBalancePaise/);
+  assert.match(customer, /subscriptions\.map/);
+  assert.match(riders, /USER_PHONE_EXISTS/);
+  assert.match(riders, /10 to 15 digits/);
+  assert.match(routes, /status\.deliveryDate/);
+  assert.match(routes, /route\.delivered/);
+  assert.match(routes, /RefreshControl/);
+  assert.match(catalog, /PRODUCT_EXISTS/);
+  assert.match(catalog, /The backend product list includes active products only/);
+});
+
+test('rider creation surfaces the backend duplicate-phone conflict', async (t) => {
+  const originalBaseUrl = process.env.EXPO_PUBLIC_API_BASE_URL;
+  const originalFetch = globalThis.fetch;
+  process.env.EXPO_PUBLIC_API_BASE_URL = 'http://localhost:5000';
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    success: false,
+    error: { code: 'USER_PHONE_EXISTS', message: 'A user with this phone number already exists' },
+  }), { status: 409 });
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    if (originalBaseUrl === undefined) delete process.env.EXPO_PUBLIC_API_BASE_URL;
+    else process.env.EXPO_PUBLIC_API_BASE_URL = originalBaseUrl;
+  });
+  const clientSource = await readFile(new URL('../../services/api-client.ts', import.meta.url), 'utf8');
+  const clientUrl = `data:text/javascript;base64,${Buffer.from(ts.transpileModule(clientSource, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText).toString('base64')}`;
+  const apiSource = await readFile(new URL('./api.ts', import.meta.url), 'utf8');
+  const api = await importTypeScriptSource(apiSource.replace("'@/services/api-client'", JSON.stringify(clientUrl)));
+  await assert.rejects(api.createAdminRider('admin-token', { name: 'Rider One', phone: '1234567890' }), (error) => {
+    assert.equal(error.status, 409);
+    assert.equal(error.response.error.code, 'USER_PHONE_EXISTS');
+    return true;
+  });
+});
+
 test('Admin API uses the verified endpoints, request bodies and response envelopes', async (t) => {
   const originalBaseUrl = process.env.EXPO_PUBLIC_API_BASE_URL;
   const originalFetch = globalThis.fetch;

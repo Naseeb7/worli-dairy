@@ -72,6 +72,14 @@ export default function AdminHome() {
             <Text style={{ color: theme.textSecondary }}>Choose a delivery date to load its orders. The app does not assume the device date is the business date.</Text>
             <ActionButton title="Open orders" onPress={() => router.push('/admin/orders')} />
           </View>
+          <View style={styles.orders}>
+            <Text variant="heading">Operations tools</Text>
+            <ActionButton title="Tomorrow demand sheet" onPress={() => router.push('/admin/demand' as Href)} />
+            <ActionButton title="Customers" onPress={() => router.push('/admin/customers' as Href)} />
+            <ActionButton title="Create rider" onPress={() => router.push('/admin/riders' as Href)} />
+            <ActionButton title="Route delivery status" onPress={() => router.push('/admin/routes-status' as Href)} />
+            <ActionButton title="Product catalogue" onPress={() => router.push('/admin/catalog')} />
+          </View>
         </ScrollView>
       ) : null}
     </AppScreen>
