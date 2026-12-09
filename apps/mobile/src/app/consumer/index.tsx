@@ -11,12 +11,13 @@ import { useSession } from '@/features/auth/session-context';
 import { isUnauthorizedError } from '@/features/auth/api';
 import { FREQUENCY_LABELS, formatRupees } from '@/features/consumer/format';
 import { calculateDailySubscriptionCost } from '@/features/consumer/subscription-cost';
-import { getWallet, listProducts, listSubscriptions } from '@/features/consumer/api';
+import { getConsumerRewardSummary, getWallet, listProducts, listSubscriptions } from '@/features/consumer/api';
 import type { Product, Subscription, Wallet } from '@/features/consumer/types';
+import type { ConsumerRewardSummaryContract } from '@worli-dairy/shared';
 import { useTheme } from '@/hooks/use-theme';
 import ConsumerSignInScreen from './sign-in';
 
-type HomeData = { wallet: Wallet; subscriptions: Subscription[]; products: Product[] };
+type HomeData = { wallet: Wallet; subscriptions: Subscription[]; products: Product[]; rewards: ConsumerRewardSummaryContract };
 
 export default function ConsumerHome() {
   const theme = useTheme();
@@ -30,12 +31,13 @@ export default function ConsumerHome() {
     setLoading(true);
     setError('');
     try {
-      const [wallet, subscriptions, products] = await Promise.all([
+      const [wallet, subscriptions, products, rewards] = await Promise.all([
         getWallet(accessToken),
         listSubscriptions(accessToken),
         listProducts(),
+        getConsumerRewardSummary(accessToken),
       ]);
-      setData({ wallet, subscriptions, products });
+      setData({ wallet, subscriptions, products, rewards });
     } catch (cause) {
       if (isUnauthorizedError(cause)) signOut();
       setError(cause instanceof Error ? cause.message : 'Could not load your overview.');
@@ -94,6 +96,19 @@ export default function ConsumerHome() {
         })}
         <Link href="/consumer/subscriptions" asChild>
           <ActionButton title="View subscriptions" style={StyleSheet.flatten(styles.secondaryButton)} />
+        </Link>
+      </View>
+
+      <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
+        <Text variant="heading">Delivery streak</Text>
+        <Text variant="title" style={{ color: theme.primary }}>{data.rewards.currentStreak}</Text>
+        <Text style={{ color: theme.textSecondary }}>
+          {data.rewards.currentStreak === 0
+            ? 'No successful delivery days in your current streak yet.'
+            : 'Current consecutive successful delivery days'}
+        </Text>
+        <Link href={'/consumer/offers-rewards' as Href} asChild>
+          <ActionButton title="View rewards progress" style={StyleSheet.flatten(styles.secondaryButton)} />
         </Link>
       </View>
 

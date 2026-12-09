@@ -68,3 +68,14 @@ test('offers and rewards screen renders API-backed populated, empty, loading and
   assert.match(wallet, /Estimated recharge bonus: \{formatRupees\(offer\.estimatedSavingsPaise\)\}/);
   assert.match(wallet, /setRechargeOffers\(null\)/);
 });
+
+test('consumer home loads and displays the server-provided delivery streak', async () => {
+  const home = await readFile(new URL('../../app/consumer/index.tsx', import.meta.url), 'utf8');
+  assert.match(home, /getConsumerRewardSummary\(accessToken\)/);
+  assert.match(home, /rewards: ConsumerRewardSummaryContract/);
+  assert.match(home, /data\.rewards\.currentStreak/);
+  assert.match(home, /No successful delivery days in your current streak yet\./);
+  assert.match(home, /Loading your home/);
+  assert.match(home, /Home could not load/);
+  assert.match(home, /No overview available/);
+});
