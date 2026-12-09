@@ -54,6 +54,13 @@ export async function updateConsumerDeliveryInstructions(
   return response.data;
 }
 
+export async function getConsumerDeliveryInstructions(
+  accessToken: string,
+): Promise<ConsumerDeliveryInstructionsContract> {
+  const response = await apiRequest<ConsumerDeliveryInstructionsContract>('/users/me/delivery-instructions', { accessToken });
+  return response.data;
+}
+
 export async function listSubscriptions(accessToken: string): Promise<Subscription[]> {
   const response = await apiRequest<Subscription[]>('/subscriptions', { accessToken });
   return response.data;

@@ -20,6 +20,8 @@ test('consumer API uses the backend add-on, calendar and delivery-instructions c
   const payloads = [
     { id: 'addon-1', productId: 'product-1', productName: 'Milk', quantity: 2, deliveryDate: '2026-12-10', status: 'pending', replayed: true },
     { entries: [{ deliveryDate: '2026-12-10', status: 'delivered', items: [{ productId: 'product-1', productName: 'Milk', quantity: 2, unit: 'L' }], reason: undefined }] },
+    { address: '12 Dairy Lane', deliveryInstructions: 'Leave at side gate' },
+    {},
     { deliveryInstructions: 'Leave at side gate' },
     { deliveryInstructions: 'Use the side gate' },
     {},
@@ -48,6 +50,8 @@ test('consumer API uses the backend add-on, calendar and delivery-instructions c
   assert.equal(replay.replayed, true);
   assert.equal(replay.deliveryDate, '2026-12-10');
   assert.equal((await api.listConsumerDeliveryCalendar('token', '2026-12-01', '2026-12-31'))[0].status, 'delivered');
+  assert.deepEqual(await api.getConsumerDeliveryInstructions('token'), { address: '12 Dairy Lane', deliveryInstructions: 'Leave at side gate' });
+  assert.deepEqual(await api.getConsumerDeliveryInstructions('token'), {});
   assert.equal((await api.updateConsumerDeliveryInstructions('token', 'Leave at side gate')).deliveryInstructions, 'Leave at side gate');
   assert.equal((await api.updateConsumerDeliveryInstructions('token', 'Use the side gate')).deliveryInstructions, 'Use the side gate');
   assert.deepEqual(await api.updateConsumerDeliveryInstructions('token', null), {});
@@ -58,12 +62,38 @@ test('consumer API uses the backend add-on, calendar and delivery-instructions c
     'http://localhost:5000/api/v1/users/me/delivery-instructions',
     'http://localhost:5000/api/v1/users/me/delivery-instructions',
     'http://localhost:5000/api/v1/users/me/delivery-instructions',
+    'http://localhost:5000/api/v1/users/me/delivery-instructions',
+    'http://localhost:5000/api/v1/users/me/delivery-instructions',
   ]);
   assert.deepEqual(JSON.parse(calls[0].options.body), input);
-  assert.deepEqual(JSON.parse(calls[2].options.body), { deliveryInstructions: 'Leave at side gate' });
-  assert.deepEqual(JSON.parse(calls[3].options.body), { deliveryInstructions: 'Use the side gate' });
-  assert.deepEqual(JSON.parse(calls[4].options.body), { deliveryInstructions: null });
+  assert.deepEqual(JSON.parse(calls[4].options.body), { deliveryInstructions: 'Leave at side gate' });
+  assert.deepEqual(JSON.parse(calls[5].options.body), { deliveryInstructions: 'Use the side gate' });
+  assert.deepEqual(JSON.parse(calls[6].options.body), { deliveryInstructions: null });
   for (const call of calls) assert.equal(call.options.headers.get('Authorization'), 'Bearer token');
+});
+
+test('delivery-instructions read reports unauthorized and server API errors', async (t) => {
+  const baseUrl = process.env.EXPO_PUBLIC_API_BASE_URL;
+  const originalFetch = globalThis.fetch;
+  process.env.EXPO_PUBLIC_API_BASE_URL = 'http://localhost:5000/api/v1';
+  const responses = [
+    new Response(JSON.stringify({ success: false, error: { code: 'SESSION_INVALIDATED', message: 'Session expired' } }), { status: 401 }),
+    new Response('backend unavailable', { status: 503 }),
+  ];
+  globalThis.fetch = async () => responses.shift();
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    if (baseUrl === undefined) delete process.env.EXPO_PUBLIC_API_BASE_URL;
+    else process.env.EXPO_PUBLIC_API_BASE_URL = baseUrl;
+  });
+  const clientSource = await readFile(new URL('../../services/api-client.ts', import.meta.url), 'utf8');
+  const clientUrl = `data:text/javascript;base64,${Buffer.from(ts.transpileModule(clientSource, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText).toString('base64')}`;
+  const apiSource = await readFile(new URL('./api.ts', import.meta.url), 'utf8');
+  const api = await importTypeScriptSource(apiSource.replace("'@/services/api-client'", JSON.stringify(clientUrl)));
+  await assert.rejects(api.getConsumerDeliveryInstructions('token'), (error) => error.status === 401 && error.message.includes('Session expired'));
+  await assert.rejects(api.getConsumerDeliveryInstructions('token'), (error) => error.status === 503 && error.message.includes('503'));
 });
 
 test('persisted add-on retries keep their original payload when the product is absent from active catalogue', () => {
@@ -117,7 +147,14 @@ test('consumer screens expose retry, explicit calendar range and server-confirme
   assert.match(addOn, /Try again/);
   assert.match(calendar, /isValidDate\(from\).*isValidDate\(to\).*from > to/s);
   assert.match(calendar, /No delivery entries/);
-  assert.match(instructions, /Saved value unavailable/);
+  assert.match(instructions, /Loading delivery instructions/);
+  assert.match(instructions, /getConsumerDeliveryInstructions\(accessToken\)/);
+  assert.match(instructions, /Delivery address: \{address\}/);
+  assert.match(instructions, /No instructions saved/);
   assert.match(instructions, /Clear saved instructions/);
   assert.match(instructions, /Currently saved instructions/);
+  assert.match(instructions, /setSavedValue\(confirmed\)/);
+  assert.match(instructions, /setDraft\(confirmed \?\? ''\)/);
+  assert.match(instructions, /isUnauthorizedError\(cause\)/);
+  assert.match(instructions, /Instructions could not load/);
 });
