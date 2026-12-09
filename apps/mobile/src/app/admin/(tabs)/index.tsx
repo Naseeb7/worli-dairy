@@ -1,5 +1,5 @@
-import { useFocusEffect, useRouter, type Href } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useRouter, type Href } from 'expo-router';
+import { useCallback, useEffect, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 
 import { ActionButton } from '@/components/ui/action-button';
@@ -36,7 +36,7 @@ export default function AdminHome() {
     }
   }, [accessToken, signOut]);
 
-  useFocusEffect(useCallback(() => { void load(); }, [load]));
+  useEffect(() => { void load(); }, [load]);
 
   return (
     <AppScreen scroll={false}>

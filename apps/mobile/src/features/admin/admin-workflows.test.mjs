@@ -115,6 +115,13 @@ test('Admin product catalogue is a Stack screen outside the visible tab navigato
   assert.match(catalogue, /Product catalogue/);
 });
 
+test('Admin Home loads once on entry without focus refresh and keeps pull-to-refresh', async () => {
+  const home = await readFile(new URL('../../app/admin/(tabs)/index.tsx', import.meta.url), 'utf8');
+  assert.match(home, /useEffect\(\(\) => \{ void load\(\); \}, \[load\]\)/);
+  assert.doesNotMatch(home, /useFocusEffect|setInterval|setTimeout/);
+  assert.match(home, /RefreshControl refreshing=\{refreshing\} onRefresh=\{\(\) => void load\(true\)\}/);
+});
+
 test('rider creation surfaces the backend duplicate-phone conflict', async (t) => {
   const originalBaseUrl = process.env.EXPO_PUBLIC_API_BASE_URL;
   const originalFetch = globalThis.fetch;
