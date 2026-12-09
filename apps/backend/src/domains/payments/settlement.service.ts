@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import { API_ERROR_CODES } from "@worli-dairy/shared";
+import type { RechargeProviderState } from "@worli-dairy/shared";
 import { AppError } from "../../middleware/error-handler";
 import { recordOfferRedemption, selectBestRechargeOffer } from "../offers/offer.service";
 import { OfferRedemption } from "../offers/offer-redemption.model";
@@ -9,7 +10,7 @@ import { RechargePayment } from "./recharge-payment.model";
 import { PaymentWebhookEvent } from "./payment-webhook-event.model";
 import { RechargeReconciliation } from "./recharge-reconciliation.model";
 import { env } from "../../config/env";
-import { fetchRazorpayPayment, type RazorpayPayment } from "./razorpay.client";
+import { fetchRazorpayOrder, fetchRazorpayOrderPayments, fetchRazorpayPayment, type RazorpayPayment } from "./razorpay.client";
 import { verifyCheckoutSignature } from "./payment-signatures";
 
 type PaymentEventType = "payment.authorized" | "payment.failed" | "payment.captured" | string;
@@ -298,6 +299,121 @@ export async function settleVerifiedCheckout(input: {
     status: input.payment.status,
     ...(input.payment.captured ? { capturedAt: input.payment.created_at ? new Date(input.payment.created_at * 1000) : new Date() } : {}),
   }, input.payment.status === "captured" ? "payment.captured" : input.payment.status === "failed" ? "payment.failed" : "payment.authorized", undefined, session));
+}
+
+async function recordProviderOrderMismatch(
+  recharge: Record<string, any>,
+  providerOrderId: string,
+  evidence: string,
+  providerPaymentId?: string,
+) {
+  const session = await mongoose.startSession();
+  try {
+    await session.withTransaction(async () => recordCase({
+      caseKey: `payment_mismatch:${providerPaymentId ?? `order:${providerOrderId}`}:${String(recharge._id)}`,
+      rechargeId: recharge._id,
+      type: "payment_mismatch",
+      ...(providerPaymentId ? { providerPaymentId } : {}),
+      providerOrderId,
+      evidence,
+    }, session));
+  } finally {
+    await session.endSession();
+  }
+}
+
+/** Refreshes the authoritative provider attempts for one consumer-owned recharge. */
+export async function reconcileRechargeProviderStatus(rechargeId: string, userId: string): Promise<RechargeProviderState> {
+  if (!mongoose.isValidObjectId(rechargeId)) {
+    throw new AppError(404, API_ERROR_CODES.RECHARGE_NOT_FOUND, "Recharge not found");
+  }
+  const recharge = await Recharge.findOne({ _id: rechargeId, userId }).lean();
+  if (!recharge) throw new AppError(404, API_ERROR_CODES.RECHARGE_NOT_FOUND, "Recharge not found");
+  if (recharge.status === "settled") return "settled";
+  if (!recharge.providerOrderId) return "status_unavailable";
+
+  const [providerOrder, payments] = await Promise.all([
+    fetchRazorpayOrder(recharge.providerOrderId),
+    fetchRazorpayOrderPayments(recharge.providerOrderId),
+  ]);
+  if (providerOrder.id !== recharge.providerOrderId || providerOrder.amount !== recharge.amountPaise || providerOrder.currency !== "INR") {
+    await recordProviderOrderMismatch(
+      recharge,
+      providerOrder.id,
+      `Expected order ${recharge.providerOrderId}, amount ${recharge.amountPaise} INR; provider returned order ${providerOrder.id}, amount ${providerOrder.amount} ${providerOrder.currency}`,
+    );
+    return "reconciliation_required";
+  }
+  if (!["created", "attempted", "paid"].includes(providerOrder.status ?? "")) {
+    await recordProviderOrderMismatch(
+      recharge,
+      providerOrder.id,
+      `Razorpay returned an unknown order status (${providerOrder.status ?? "missing"}) for the recharge`,
+    );
+    return "reconciliation_required";
+  }
+
+  const invalidPayments = payments.filter((payment) => payment.order_id !== recharge.providerOrderId
+    || payment.amount !== recharge.amountPaise || payment.currency !== "INR"
+    || !["created", "authorized", "failed", "captured", "refunded"].includes(payment.status));
+  if (invalidPayments.length > 0) {
+    for (const payment of invalidPayments) {
+      await recordProviderOrderMismatch(
+        recharge,
+        payment.order_id,
+        `Expected order ${recharge.providerOrderId}, amount ${recharge.amountPaise} INR; provider returned order ${payment.order_id}, amount ${payment.amount} ${payment.currency}, status ${payment.status}`,
+        payment.id,
+      );
+    }
+    return "reconciliation_required";
+  }
+
+  const orderedPayments = [...payments].sort((left, right) => (left.created_at ?? 0) - (right.created_at ?? 0));
+  for (const payment of orderedPayments) {
+    if (payment.status === "created") continue;
+    if (payment.status === "refunded") {
+      await recordProviderOrderMismatch(
+        recharge,
+        payment.order_id,
+        `Razorpay payment ${payment.id} is refunded; the recharge requires reconciliation before another attempt`,
+        payment.id,
+      );
+      continue;
+    }
+    const eventType = payment.status === "captured" ? "payment.captured"
+      : payment.status === "failed" ? "payment.failed" : "payment.authorized";
+    await runPaymentTransaction(payment.id, (session) => processPayment({
+      providerPaymentId: payment.id,
+      providerOrderId: payment.order_id,
+      amountPaise: payment.amount,
+      currency: payment.currency,
+      status: payment.status,
+      ...(payment.status === "captured" && payment.created_at ? { capturedAt: new Date(payment.created_at * 1000) } : {}),
+    }, eventType, undefined, session));
+  }
+
+  if ((providerOrder.status === "paid" && !payments.some(({ status }) => status === "captured"))
+    || (providerOrder.status === "attempted" && payments.length === 0)) {
+    await recordProviderOrderMismatch(
+      recharge,
+      providerOrder.id,
+      `Razorpay order status is ${providerOrder.status} but its payment list does not provide a matching captured or attempted payment record`,
+    );
+    return "reconciliation_required";
+  }
+
+  const [latest, attempts, openCases] = await Promise.all([
+    Recharge.findById(recharge._id).lean(),
+    RechargePayment.find({ rechargeId: recharge._id }).lean(),
+    RechargeReconciliation.exists({ rechargeId: recharge._id, status: "open" }),
+  ]);
+  if (latest?.status === "settled") return "settled";
+  if (latest?.status === "abandoned") return "reconciliation_required";
+  if (openCases || attempts.some(({ status }) => status === "reconciliation_required")) return "reconciliation_required";
+  if (attempts.some(({ status }) => status === "authorized")) return "authorized";
+  if (attempts.some(({ status }) => status === "captured")) return "reconciliation_required";
+  if (attempts.some(({ status }) => status === "failed")) return "failed";
+  return "not_attempted";
 }
 
 export async function verifyCheckoutAndSettle(input: {

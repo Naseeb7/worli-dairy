@@ -13,15 +13,14 @@ import { formatRupees } from '@/features/consumer/format';
 import {
   createWalletRecharge,
   listConsumerEligibleOffers,
-  getWalletRecharge,
   getWallet,
   listWalletRecharges,
   listWalletTransactions,
+  refreshWalletRechargePaymentStatus,
   verifyWalletRecharge,
   type RechargeVerificationInput,
 } from '@/features/consumer/api';
 import {
-  classifyRechargeVerification,
   createRechargeSessionGuard,
   describeRechargeStatus,
   isDefinitiveRechargeValidationError,
@@ -32,12 +31,13 @@ import {
 import { RazorpayCheckout, type RazorpayCheckoutResult } from '@/features/consumer/razorpay-checkout';
 import { clearRechargeAttempt, getRechargeAttempt, saveRechargeAttempt } from '@/features/consumer/recharge-attempt-store';
 import type { Recharge, RechargeCreation, Wallet, WalletTransaction } from '@/features/consumer/types';
-import type { ConsumerOfferContract } from '@worli-dairy/shared';
+import type { ConsumerOfferContract, RechargeProviderState } from '@worli-dairy/shared';
 import { useTheme } from '@/hooks/use-theme';
 import { useNotification } from '@/components/ui/notification-popup';
 
 type CreateAttempt = { amountPaise: number; idempotencyKey: string; rechargeId?: string };
 type CheckoutAttempt = { recharge: RechargeCreation; result?: RazorpayCheckoutResult };
+type WalletPaymentState = RechargeProviderState | 'not_checked';
 
 export default function ConsumerWalletScreen() {
   const { accessToken, user, signOut } = useSession();
@@ -75,6 +75,7 @@ function ConsumerWalletSession({
   const checkoutVisibleRef = useRef(false);
   const [pendingRechargeId, setPendingRechargeId] = useState('');
   const [reconciliationRequired, setReconciliationRequired] = useState(false);
+  const [paymentState, setPaymentState] = useState<WalletPaymentState | null>(null);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -143,7 +144,10 @@ function ConsumerWalletSession({
             if (!isCurrentSession()) return;
             setCheckoutAttempt(null);
             if (current.status === 'settled') clearRechargeForm();
-          } else setCheckoutAttempt({ recharge: savedAttempt.recharge, result: savedAttempt.result });
+          } else {
+            setCheckoutAttempt({ recharge: savedAttempt.recharge, result: savedAttempt.result });
+            setPaymentState((current) => current ?? (savedAttempt.result ? 'status_unavailable' : 'not_checked'));
+          }
       } else if (savedAttempt?.kind === 'pending') {
           const current = rechargeHistory.find(({ id }) => id === savedAttempt.rechargeId);
           if (current?.status === 'settled' || current?.status === 'abandoned') {
@@ -155,6 +159,7 @@ function ConsumerWalletSession({
           } else {
             setPendingRechargeId(savedAttempt.rechargeId);
             setReconciliationRequired(savedAttempt.reconciliationRequired);
+            setPaymentState((current) => current ?? (savedAttempt.reconciliationRequired ? 'reconciliation_required' : 'not_checked'));
           }
       }
     } catch (cause) {
@@ -170,6 +175,59 @@ function ConsumerWalletSession({
   }, [accessToken, clearRechargeForm, isCurrentSession, signOut, user]);
 
   useEffect(() => { void load(); }, [load]);
+
+  const refreshProviderStatus = useCallback(async (rechargeId: string, resumeWhenSafe = false) => {
+    if (!isCurrentSession() || !user) return;
+    const result = await refreshWalletRechargePaymentStatus(accessToken, rechargeId);
+    if (!isCurrentSession()) return;
+    setPaymentState(result.paymentState);
+    setRecharges((current) => [result.recharge, ...current.filter(({ id }) => id !== result.recharge.id)]);
+
+    if (result.paymentState === 'settled' || result.recharge.status === 'settled') {
+      setCheckoutAttempt(null);
+      setPendingRechargeId('');
+      setReconciliationRequired(false);
+      setCreateAttempt(null);
+      await clearRechargeAttempt(user.id);
+      if (!isCurrentSession()) return;
+      clearRechargeForm();
+      showNotification({ kind: 'success', title: 'Recharge status', message: 'Razorpay confirms the payment is captured and the wallet recharge is settled.' });
+      await load();
+      return;
+    }
+
+    const existingCheckout = checkoutAttempt?.recharge.id === rechargeId ? checkoutAttempt : null;
+    const canRetry = result.paymentState === 'not_attempted' || result.paymentState === 'failed';
+    if (canRetry) {
+      const recharge = existingCheckout?.recharge ?? {
+        ...result.recharge,
+        ...(result.razorpayKeyId ? { razorpayKeyId: result.razorpayKeyId } : {}),
+      };
+      if (recharge.razorpayOrderId && recharge.razorpayKeyId) {
+        setCheckoutAttempt({ recharge });
+        setPendingRechargeId('');
+        setReconciliationRequired(false);
+        await saveRechargeAttempt(user.id, { kind: 'checkout', recharge });
+        if (resumeWhenSafe && isCurrentSession()) setCheckoutOpen(true);
+      } else {
+        setPaymentState('status_unavailable');
+        setPendingRechargeId(rechargeId);
+        await saveRechargeAttempt(user.id, { kind: 'pending', rechargeId, reconciliationRequired: false });
+      }
+      return;
+    }
+
+    const reconciliation = result.paymentState === 'reconciliation_required';
+    setPendingRechargeId(rechargeId);
+    setReconciliationRequired(reconciliation);
+    if (existingCheckout) {
+      setCheckoutAttempt({ recharge: existingCheckout.recharge });
+      await saveRechargeAttempt(user.id, { kind: 'checkout', recharge: existingCheckout.recharge });
+    } else {
+      setCheckoutAttempt(null);
+      await saveRechargeAttempt(user.id, { kind: 'pending', rechargeId, reconciliationRequired: reconciliation });
+    }
+  }, [accessToken, checkoutAttempt, clearRechargeForm, isCurrentSession, load, setCheckoutOpen, showNotification, user]);
 
   const startRecharge = useCallback(async (attempt: CreateAttempt) => {
     if (!isCurrentSession() || busy) return;
@@ -190,7 +248,8 @@ function ConsumerWalletSession({
         await saveRechargeAttempt(user.id, { kind: 'checkout', recharge });
         setCreateAttempt(null);
         setCheckoutAttempt(checkout);
-        setCheckoutOpen(true);
+        setPaymentState('not_checked');
+        await refreshProviderStatus(recharge.id, true);
       } else if (recharge.status === 'settled' || recharge.status === 'abandoned') {
         await clearRechargeAttempt(user.id);
         setCreateAttempt(null);
@@ -208,6 +267,7 @@ function ConsumerWalletSession({
     } catch (cause) {
       if (!isCurrentSession()) return;
       if (isUnauthorizedError(cause)) signOut();
+      if (checkoutAttempt) setPaymentState('status_unavailable');
       const status = typeof cause === 'object' && cause !== null && 'status' in cause ? cause.status : undefined;
       if (typeof status === 'number' && isDefinitiveRechargeValidationError(status)) {
         setCreateAttempt(null);
@@ -217,7 +277,7 @@ function ConsumerWalletSession({
     } finally {
       if (isCurrentSession()) setBusy(false);
     }
-  }, [accessToken, busy, clearRechargeForm, isCurrentSession, load, setCheckoutOpen, showNotification, signOut, user]);
+  }, [accessToken, busy, checkoutAttempt, clearRechargeForm, isCurrentSession, load, refreshProviderStatus, setCheckoutOpen, showNotification, signOut, user]);
 
   const requestRecharge = useCallback(() => {
     if (busy || !user) return;
@@ -270,71 +330,41 @@ function ConsumerWalletSession({
       await saveRechargeAttempt(user.id, { kind: 'checkout', recharge: checkoutAttempt.recharge, result });
       if (!isCurrentSession()) return;
       const verification: RechargeVerificationInput = result;
-      const outcome = await verifyWalletRecharge(accessToken, checkoutAttempt.recharge.id, verification);
+      await verifyWalletRecharge(accessToken, checkoutAttempt.recharge.id, verification);
       if (!isCurrentSession()) return;
-      const recharge = await getWalletRecharge(accessToken, checkoutAttempt.recharge.id);
-      if (!isCurrentSession()) return;
-      setRecharges((current) => [recharge, ...current.filter(({ id }) => id !== recharge.id)]);
-      const verificationState = classifyRechargeVerification(outcome, recharge);
-      if (verificationState === 'settled') {
-        showNotification({ kind: 'success', title: 'Recharge status', message: `Recharge settled: ${formatRupees(recharge.principalAmountPaise ?? recharge.amountPaise)} principal${recharge.bonusAmountPaise ? ` and ${formatRupees(recharge.bonusAmountPaise)} bonus` : ''}.` });
-        setCheckoutAttempt(null);
-        clearRechargeForm();
-        if (user) await clearRechargeAttempt(user.id);
-        await load();
-      } else if (verificationState === 'reconciliation_required') {
-        showNotification({ kind: 'warning', title: 'Recharge status', message: 'The backend requires payment reconciliation. No wallet credit is assumed; recharge status will update after review.' });
-        setCheckoutAttempt(null);
-        setPendingRechargeId(recharge.id);
-        setReconciliationRequired(true);
-        if (user) await saveRechargeAttempt(user.id, { kind: 'pending', rechargeId: recharge.id, reconciliationRequired: true });
-        await load();
-      } else {
-        showNotification({ kind: 'warning', title: 'Recharge status', message: 'The backend has not confirmed settlement. The recharge remains pending; refresh status before taking further action.' });
-        setCheckoutAttempt(null);
-        setPendingRechargeId(recharge.id);
-        setReconciliationRequired(false);
-        if (user) await saveRechargeAttempt(user.id, { kind: 'pending', rechargeId: recharge.id, reconciliationRequired: false });
-        await load();
-      }
+      await refreshProviderStatus(checkoutAttempt.recharge.id);
     } catch (cause) {
       if (!isCurrentSession()) return;
       if (isUnauthorizedError(cause)) signOut();
       setError(cause instanceof Error ? `${cause.message} You can retry verification with the same checkout result.` : 'Payment verification failed. Retry verification; do not start another recharge.');
       setCheckoutAttempt({ ...checkoutAttempt, result });
+      setPaymentState('status_unavailable');
     } finally {
       if (isCurrentSession()) setBusy(false);
     }
-  }, [accessToken, busy, checkoutAttempt, clearRechargeForm, isCurrentSession, load, setCheckoutOpen, signOut, user]);
+  }, [accessToken, busy, checkoutAttempt, isCurrentSession, refreshProviderStatus, setCheckoutOpen, signOut, user]);
 
   const retryVerification = useCallback(() => {
     if (checkoutAttempt?.result) void handleCheckoutResult(checkoutAttempt.result);
   }, [checkoutAttempt, handleCheckoutResult]);
 
-  const refreshRecharge = useCallback(async (rechargeId: string) => {
+  const refreshRecharge = useCallback(async (rechargeId: string, resumeWhenSafe = false) => {
     if (!isCurrentSession() || busy) return;
     setBusy(true);
+    setError('');
     try {
-      const recharge = await getWalletRecharge(accessToken, rechargeId);
-      if (!isCurrentSession()) return;
-      setRecharges((current) => [recharge, ...current.filter(({ id }) => id !== recharge.id)]);
-      await load();
-      if (isRechargeSettled(recharge)) showNotification({ kind: 'success', title: 'Recharge status', message: 'Recharge settlement is confirmed by the backend.' });
-      if (recharge.status === 'settled' || recharge.status === 'abandoned') {
-        setPendingRechargeId('');
-        setReconciliationRequired(false);
-        if (checkoutAttempt?.recharge.id === recharge.id) setCheckoutAttempt(null);
-        if (createAttempt?.rechargeId === recharge.id) setCreateAttempt(null);
-        if (recharge.status === 'settled' && (checkoutAttempt?.recharge.id === recharge.id || pendingRechargeId === recharge.id)) clearRechargeForm();
-        if (user) await clearRechargeAttempt(user.id);
-      }
+      await refreshProviderStatus(rechargeId, resumeWhenSafe);
     } catch (cause) {
       if (!isCurrentSession()) return;
-      setError(cause instanceof Error ? cause.message : 'Recharge status could not be refreshed.');
+      if (isUnauthorizedError(cause)) signOut();
+      setPaymentState('status_unavailable');
+      setError(cause instanceof Error
+        ? `Payment status could not be determined. The pending recharge is preserved; check status again before resuming. ${cause.message}`
+        : 'Payment status could not be determined. The pending recharge is preserved; check status again before resuming.');
     } finally {
       if (isCurrentSession()) setBusy(false);
     }
-  }, [accessToken, busy, checkoutAttempt, clearRechargeForm, createAttempt, isCurrentSession, load, pendingRechargeId, user]);
+  }, [busy, isCurrentSession, refreshProviderStatus, signOut]);
 
   const refreshControl = <RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />;
 
@@ -344,11 +374,11 @@ function ConsumerWalletSession({
 
   if (checkoutAttempt && !checkoutAttempt.result && checkoutVisible) {
     return (
-      <Modal visible animationType="slide" presentationStyle="fullScreen" onRequestClose={() => { /* Back must not dismiss an active payment attempt. */ }}>
+      <Modal visible animationType="slide" presentationStyle="fullScreen" onRequestClose={() => { setCheckoutOpen(false); setPaymentState('not_checked'); }}>
         <AppScreen scroll={false}>
           <View style={styles.checkoutHeader}>
             <Text variant="heading">Secure payment</Text>
-            <ActionButton title="Close checkout" onPress={() => setCheckoutOpen(false)} />
+            <ActionButton title="Close checkout" onPress={() => { setCheckoutOpen(false); setPaymentState('not_checked'); }} />
           </View>
           <View style={styles.checkout}>
             <RazorpayCheckout
@@ -359,12 +389,14 @@ function ConsumerWalletSession({
               onDismiss={() => {
                 if (!isCurrentSession()) return;
                 setCheckoutOpen(false);
-                showNotification({ kind: 'warning', title: 'Recharge status', message: 'Checkout was closed. The recharge remains pending until backend confirmation; you can resume the same payment order.' });
+                setPaymentState('not_checked');
+                showNotification({ kind: 'warning', title: 'Recharge status', message: 'Checkout was closed. Payment status must be checked before resuming; the recharge remains pending.' });
               }}
               onFailure={(description) => {
                 if (!isCurrentSession()) return;
                 setCheckoutOpen(false);
-                setError(description ? `Checkout reported: ${description}. No wallet credit is assumed; refresh status or resume the same order.` : 'Checkout reported a payment failure. No wallet credit is assumed; refresh status or resume the same order.');
+                setPaymentState('not_checked');
+                setError(description ? `Checkout reported: ${description}. This callback does not confirm provider status. Check status before retrying.` : 'Checkout reported a payment failure. Check provider status before retrying.');
               }}
             />
           </View>
@@ -419,9 +451,16 @@ function ConsumerWalletSession({
           </View>
         ) : null}
         {checkoutAttempt && !checkoutAttempt.result ? (
-          <ActionButton title="Resume payment" onPress={() => setCheckoutOpen(true)} disabled={busy} />
+          <ActionButton
+            title={busy ? 'Checking payment status…' : paymentState === 'authorized' || paymentState === 'reconciliation_required' ? 'Check payment status' : paymentState === 'failed' || paymentState === 'not_attempted' ? 'Resume payment' : 'Check status before resuming'}
+            onPress={() => void refreshRecharge(checkoutAttempt.recharge.id, paymentState !== 'authorized' && paymentState !== 'reconciliation_required')}
+            disabled={busy}
+          />
         ) : checkoutAttempt?.result ? (
-          <ActionButton title={busy ? 'Verifying payment…' : 'Retry verification'} onPress={retryVerification} disabled={busy} />
+          <>
+            <ActionButton title={busy ? 'Verifying payment…' : 'Retry verification'} onPress={retryVerification} disabled={busy} />
+            <ActionButton title={busy ? 'Checking status…' : 'Check provider status'} onPress={() => void refreshRecharge(checkoutAttempt.recharge.id)} disabled={busy} />
+          </>
         ) : (
           <ActionButton
             title={busy ? 'Please wait…' : createAttempt ? 'Retry recharge request' : 'Continue to payment'}
@@ -431,10 +470,15 @@ function ConsumerWalletSession({
         )}
       </View>
 
+      {paymentState === 'authorized' ? <StatePanel title="Payment awaiting capture" message="Razorpay reports an authorized payment. Do not start another payment; check status again for capture and settlement." /> : null}
+      {paymentState === 'failed' ? <StatePanel kind="error" title="Payment attempt failed" message="The backend confirms the attempt failed. You can retry using the existing Razorpay order." /> : null}
+      {paymentState === 'not_attempted' ? <StatePanel title="No payment attempt found" message="Razorpay reports no authorized or captured payment for this order. Resuming uses the existing order." /> : null}
+      {paymentState === 'not_checked' ? <StatePanel title="Payment status needs checking" message="The checkout was interrupted or dismissed. The recharge is preserved; check provider status before resuming." /> : null}
+      {paymentState === 'status_unavailable' ? <StatePanel kind="error" title="Payment status needs checking" message="Provider status could not be confirmed. The pending recharge is preserved; check status before resuming or creating another recharge." /> : null}
       {reconciliationRequired ? <StatePanel title="Reconciliation required" message="The payment needs backend review. This app will not issue wallet credit or start another recharge while it remains unresolved." /> : null}
       {error ? <StatePanel kind="error" title="Wallet update needs attention" message={error} /> : null}
       {pendingRechargeId && !recharges.some(({ id }) => id === pendingRechargeId) ? (
-        <ActionButton title={busy ? 'Refreshing…' : 'Check pending recharge'} onPress={() => void refreshRecharge(pendingRechargeId)} disabled={busy} />
+        <ActionButton title={busy ? 'Checking payment status…' : 'Check pending recharge status'} onPress={() => void refreshRecharge(pendingRechargeId)} disabled={busy} />
       ) : null}
 
       <Text variant="heading">Recharge history</Text>
@@ -460,7 +504,7 @@ function ConsumerWalletSession({
             {new Date(recharge.settledAt ?? recharge.createdAt).toLocaleString(undefined, { timeZone: 'Asia/Kolkata' })}
           </Text>
           {recharge.status !== 'settled' && recharge.status !== 'abandoned' ? (
-            <ActionButton title={busy ? 'Refreshing…' : 'Refresh status'} onPress={() => void refreshRecharge(recharge.id)} disabled={busy} />
+            <ActionButton title={busy ? 'Checking payment status…' : 'Check payment status'} onPress={() => void refreshRecharge(recharge.id)} disabled={busy} />
           ) : null}
         </View>
       ))}

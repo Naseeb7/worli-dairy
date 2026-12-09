@@ -5,7 +5,7 @@ import { getValidated, validateRequest } from "../../middleware/validate-request
 import { sendSuccess } from "../../utils/api-response";
 import { MAX_AUDIT_REASON_LENGTH } from "../../utils/validation-limits";
 import { adjustWallet, getWallet, listWalletTransactions } from "./wallet.service";
-import { createRecharge, getRecharge, listRecharges } from "../payments/recharge.service";
+import { createRecharge, getRecharge, listRecharges, refreshRechargePaymentStatus } from "../payments/recharge.service";
 import { verifyCheckoutAndSettle } from "../payments/settlement.service";
 
 const router = Router();
@@ -58,6 +58,10 @@ router.post("/recharges/:rechargeId/verify", validateRequest(verifyRechargeSchem
     signature: body.razorpay_signature,
   });
   sendSuccess(res, result);
+});
+router.post("/recharges/:rechargeId/refresh", validateRequest(rechargeParamsSchema), async (req, res) => {
+  const { params } = getValidated<z.infer<typeof rechargeParamsSchema>>(req);
+  sendSuccess(res, await refreshRechargePaymentStatus(req.user!.id, params.rechargeId));
 });
 router.get("/recharges/:rechargeId", validateRequest(rechargeParamsSchema), async (req, res) => {
   const { params } = getValidated<z.infer<typeof rechargeParamsSchema>>(req);

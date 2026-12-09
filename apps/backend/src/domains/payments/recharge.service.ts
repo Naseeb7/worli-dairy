@@ -1,12 +1,13 @@
 import mongoose from "mongoose";
 import { randomUUID, createHash } from "node:crypto";
-import { API_ERROR_CODES, type RechargeContract, type RechargeReconciliationContract } from "@worli-dairy/shared";
+import { API_ERROR_CODES, type RechargeContract, type RechargeProviderStatusContract, type RechargeReconciliationContract } from "@worli-dairy/shared";
 import { env } from "../../config/env";
 import { AppError } from "../../middleware/error-handler";
 import { User } from "../users/user.model";
 import { findRazorpayOrdersByReceipt, createRazorpayOrder, getRazorpayPublicKeyId } from "./razorpay.client";
 import { Recharge } from "./recharge.model";
 import { RechargeReconciliation } from "./recharge-reconciliation.model";
+import { reconcileRechargeProviderStatus } from "./settlement.service";
 
 const ORDER_CREATION_LEASE_MS = 30_000;
 const ORDER_RECEIPT_LOOKUP_ATTEMPTS = 3;
@@ -227,6 +228,20 @@ export async function getRecharge(userId: string, rechargeId: string) {
   const recharge = await Recharge.findOne({ _id: rechargeId, userId }).lean();
   if (!recharge) throw notFound();
   return toRechargeDto(recharge);
+}
+
+export async function refreshRechargePaymentStatus(userId: string, rechargeId: string): Promise<RechargeProviderStatusContract> {
+  if (!mongoose.isValidObjectId(rechargeId)) throw notFound();
+  const existing = await Recharge.findOne({ _id: rechargeId, userId }).lean();
+  if (!existing) throw notFound();
+  const paymentState = await reconcileRechargeProviderStatus(rechargeId, userId);
+  const recharge = await Recharge.findOne({ _id: rechargeId, userId }).lean();
+  if (!recharge) throw notFound();
+  return {
+    recharge: toRechargeDto(recharge),
+    paymentState,
+    ...(paymentState === "not_attempted" || paymentState === "failed" ? { razorpayKeyId: getRazorpayPublicKeyId() } : {}),
+  };
 }
 
 export async function listRecharges(userId: string) {

@@ -74,6 +74,23 @@ export function fetchRazorpayPayment(paymentId: string): Promise<RazorpayPayment
   return request<RazorpayPayment>(`/payments/${encodeURIComponent(paymentId)}`);
 }
 
+export function fetchRazorpayOrder(orderId: string): Promise<RazorpayOrder> {
+  return request<RazorpayOrder>(`/orders/${encodeURIComponent(orderId)}`);
+}
+
+export async function fetchRazorpayOrderPayments(orderId: string): Promise<RazorpayPayment[]> {
+  const payments: RazorpayPayment[] = [];
+  const count = 100;
+  for (let skip = 0; ; skip += count) {
+    const result = await request<{ items?: RazorpayPayment[] }>(
+      `/orders/${encodeURIComponent(orderId)}/payments?count=${count}&skip=${skip}`,
+    );
+    const page = result.items ?? [];
+    payments.push(...page);
+    if (page.length < count) return payments;
+  }
+}
+
 export function verifyRazorpayWebhookSignature(rawBody: Buffer, signature: string | undefined): boolean {
   return verifyWebhookSignature(rawBody, signature, env.RAZORPAY_WEBHOOK_SECRET);
 }

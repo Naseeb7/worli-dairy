@@ -8,6 +8,7 @@ import type {
   ConsumerOfferContract,
   ConsumerRewardSummaryContract,
   RechargeContract,
+  RechargeProviderStatusContract,
 } from '@worli-dairy/shared';
 import type { Product, Subscription, SubscriptionFrequency, Wallet, WalletTransaction } from './types';
 
@@ -188,6 +189,17 @@ export async function listWalletRecharges(accessToken: string): Promise<Recharge
 
 export async function getWalletRecharge(accessToken: string, rechargeId: string): Promise<RechargeContract> {
   const response = await apiRequest<RechargeContract>(`/wallet/recharges/${encodeURIComponent(rechargeId)}`, { accessToken });
+  return response.data;
+}
+
+export async function refreshWalletRechargePaymentStatus(
+  accessToken: string,
+  rechargeId: string,
+): Promise<RechargeProviderStatusContract> {
+  const response = await apiRequest<RechargeProviderStatusContract>(
+    `/wallet/recharges/${encodeURIComponent(rechargeId)}/refresh`,
+    { method: 'POST', accessToken },
+  );
   return response.data;
 }
 

@@ -28,6 +28,17 @@ export interface CreateRechargeResponseContract extends RechargeContract {
   razorpayKeyId?: string;
 }
 
+export const RECHARGE_PROVIDER_STATES = [
+  "not_attempted", "failed", "authorized", "settled", "reconciliation_required", "status_unavailable",
+] as const;
+export type RechargeProviderState = (typeof RECHARGE_PROVIDER_STATES)[number];
+
+export interface RechargeProviderStatusContract {
+  recharge: RechargeContract;
+  paymentState: RechargeProviderState;
+  razorpayKeyId?: string;
+}
+
 export interface RechargeReconciliationContract {
   id: string;
   rechargeId: string;
