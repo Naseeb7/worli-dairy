@@ -6,6 +6,7 @@ import { normalizePhone } from "../domains/auth/auth.service";
 import { User } from "../domains/users/user.model";
 import { RiderRoute } from "../domains/routes/rider-route.model";
 import { RewardConfiguration } from "../domains/rewards/reward-configuration.model";
+import { seedOperationalData } from "./operational-seed";
 
 type DemoUser = { name: string; phone: string; role: "consumer" | "rider" | "admin"; address?: string; deliveryInstructions?: string };
 type DemoConsumer = DemoUser & { role: "consumer"; address: string; deliveryInstructions: string };
@@ -93,4 +94,5 @@ export async function seedCoreData(): Promise<void> {
     { upsert: true },
   );
   await ensureSettingsBaseline();
+  await seedOperationalData();
 }
