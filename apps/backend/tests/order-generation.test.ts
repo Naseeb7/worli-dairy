@@ -448,7 +448,7 @@ integrationDescribe("order generation integration", () => {
     expect(await OfferCustomerUsage.findOne({ offerId: offer._id, userId: user._id }).lean()).toBeNull();
   });
 
-  it("leaves an existing order unchanged and does not redeem an offer for it", async () => {
+  it("reconciles pending add-ons to an existing order without changing its lines or final add-on states", async () => {
     const product = await Product.create({ name: "Existing Order Milk", pricePaise: 500, quantity: 1, unit: "L", isActive: true });
     const user = await createConsumer("Existing Order Consumer");
     const subscription = await createSubscription(user._id, product._id);
@@ -475,12 +475,35 @@ integrationDescribe("order generation integration", () => {
       status: "scheduled",
       deliveryStatus: "open",
     });
+    const pendingAddOn = await AddOn.create({
+      userId: user._id,
+      productId: product._id,
+      quantity: 1,
+      deliveryDate,
+      idempotencyKey: "existing-order-addon",
+      status: "pending",
+    });
+    const finalAddOn = await AddOn.create({
+      userId: user._id,
+      productId: product._id,
+      quantity: 1,
+      deliveryDate,
+      idempotencyKey: "existing-order-final-addon",
+      status: "product_unavailable",
+    });
 
     await generateOrders(triggerAt);
     const unchanged = await Order.findById(legacyOrder._id).lean();
     expect(unchanged?.totalAmountPaise).toBe(1000);
+    expect(unchanged?.items).toHaveLength(1);
     expect(unchanged?.offerRedemptionId).toBeUndefined();
     expect(await OfferRedemption.countDocuments({ transactionType: "order", transactionId: legacyOrder._id })).toBe(0);
+    expect(await AddOn.findById(pendingAddOn._id).lean()).toMatchObject({ status: "included", orderId: legacyOrder._id });
+    const unchangedFinalAddOn = await AddOn.findById(finalAddOn._id).lean();
+    expect(unchangedFinalAddOn?.status).toBe("product_unavailable");
+    expect(unchangedFinalAddOn).not.toHaveProperty("orderId");
+    expect(await OrderGenerationItem.findOne({ runId: (await OrderGenerationRun.findOne({ businessDate: deliveryDate }).lean())?._id, userId: user._id }).lean())
+      .toMatchObject({ status: "completed", orderId: legacyOrder._id });
   });
 
   it("gates scheduler creation before cutoff and only backfills the latest missing date once", async () => {

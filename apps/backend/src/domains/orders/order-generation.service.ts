@@ -484,6 +484,20 @@ async function createOrderAndCompleteItem(
   runId: mongoose.Types.ObjectId,
   lease: GenerationLease,
 ): Promise<void> {
+  const reconcileAddOns = async (session: mongoose.ClientSession, orderId: mongoose.Types.ObjectId) => {
+    for (const result of (item.addOnResults ?? []) as Array<{ addOnId: mongoose.Types.ObjectId; outcome: string; reason?: string }>) {
+      await AddOn.updateOne(
+        { _id: result.addOnId, status: "pending" },
+        {
+          $set: {
+            status: result.outcome === "included" ? "included" : result.reason ?? "product_unavailable",
+            ...(result.outcome === "included" ? { orderId } : {}),
+          },
+        },
+        { session },
+      );
+    }
+  };
   const lineItems: OrderLineSnapshot[] = item.subscriptionResults
     .filter((result: SubscriptionResult) => result.outcome === "included" && result.productSnapshot)
     .map((result: SubscriptionResult) => result.productSnapshot);
@@ -513,6 +527,7 @@ async function createOrderAndCompleteItem(
 
           const existingOrder = await Order.findOne({ userId: item.userId, deliveryDate }).session(session).lean();
           if (existingOrder) {
+            await reconcileAddOns(session, existingOrder._id);
             await OrderGenerationItem.updateOne(
               { _id: item._id, status: "pending" },
               { $set: { status: "completed", orderId: existingOrder._id, completedAt: new Date() } },
@@ -606,11 +621,14 @@ async function createOrderAndCompleteItem(
 
       const existingOrder = await Order.findOne({ userId: item.userId, deliveryDate }).lean();
       if (existingOrder) {
-        await lease.withFencedTransaction(async (session) => OrderGenerationItem.updateOne(
+        await lease.withFencedTransaction(async (session) => {
+          await reconcileAddOns(session, existingOrder._id);
+          await OrderGenerationItem.updateOne(
             { _id: item._id, runId, status: "pending" },
             { $set: { status: "completed", orderId: existingOrder._id, completedAt: new Date() } },
             { session },
-          ));
+          );
+        });
         const linkedItem = await OrderGenerationItem.findById(item._id).lean();
         if (linkedItem?.status === "completed") return;
       }
