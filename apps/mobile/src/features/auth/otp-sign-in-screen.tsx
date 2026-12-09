@@ -1,4 +1,3 @@
-import { useRouter } from 'expo-router';
 import { useRef, useState } from 'react';
 import { StyleSheet, TextInput, View } from 'react-native';
 
@@ -8,14 +7,12 @@ import { StatePanel } from '@/components/ui/state-panel';
 import { Text } from '@/components/ui/text';
 import { Spacing } from '@/constants/theme';
 import { requestOtp } from './api';
-import { getWorkspacePath } from './role-access';
 import { useSession } from './session-context';
 import { useTheme } from '@/hooks/use-theme';
 
 export function OtpSignInScreen() {
   const theme = useTheme();
-  const router = useRouter();
-  const { signIn } = useSession();
+  const { signIn, isRestoring } = useSession();
   const [phone, setPhone] = useState('');
   const [otp, setOtp] = useState('');
   const [otpRequested, setOtpRequested] = useState(false);
@@ -47,10 +44,7 @@ export function OtpSignInScreen() {
     setError('');
     setBusy(true);
     try {
-      const role = await signIn(phone.trim(), otp.trim());
-      const workspacePath = getWorkspacePath(role);
-      if (!workspacePath) throw new Error('This account has an unsupported role. Contact support.');
-      router.replace(workspacePath);
+      await signIn(phone.trim(), otp.trim());
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not sign in. Try again.');
     } finally {
@@ -58,6 +52,8 @@ export function OtpSignInScreen() {
       setBusy(false);
     }
   }
+
+  if (isRestoring) return <AppScreen><StatePanel kind="loading" title="Restoring your session" message="Checking your account securely." /></AppScreen>;
 
   return (
     <AppScreen>
