@@ -17,7 +17,7 @@ import type { ConsumerRewardSummaryContract } from '@worli-dairy/shared';
 import { useTheme } from '@/hooks/use-theme';
 import ConsumerSignInScreen from './sign-in';
 
-type HomeData = { wallet: Wallet; subscriptions: Subscription[]; products: Product[]; rewards: ConsumerRewardSummaryContract };
+type HomeData = { wallet: Wallet; subscriptions: Subscription[]; products: Product[]; rewards: ConsumerRewardSummaryContract | null };
 
 export default function ConsumerHome() {
   const theme = useTheme();
@@ -31,13 +31,21 @@ export default function ConsumerHome() {
     setLoading(true);
     setError('');
     try {
-      const [wallet, subscriptions, products, rewards] = await Promise.all([
+      const [walletResult, subscriptionsResult, productsResult, rewardsResult] = await Promise.allSettled([
         getWallet(accessToken),
         listSubscriptions(accessToken),
         listProducts(),
         getConsumerRewardSummary(accessToken),
       ]);
-      setData({ wallet, subscriptions, products, rewards });
+      if (walletResult.status === 'rejected') throw walletResult.reason;
+      if (subscriptionsResult.status === 'rejected') throw subscriptionsResult.reason;
+      if (productsResult.status === 'rejected') throw productsResult.reason;
+      setData({
+        wallet: walletResult.value,
+        subscriptions: subscriptionsResult.value,
+        products: productsResult.value,
+        rewards: rewardsResult.status === 'fulfilled' ? rewardsResult.value : null,
+      });
     } catch (cause) {
       if (isUnauthorizedError(cause)) signOut();
       setError(cause instanceof Error ? cause.message : 'Could not load your overview.');
@@ -101,12 +109,14 @@ export default function ConsumerHome() {
 
       <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
         <Text variant="heading">Delivery streak</Text>
-        <Text variant="title" style={{ color: theme.primary }}>{data.rewards.currentStreak}</Text>
-        <Text style={{ color: theme.textSecondary }}>
-          {data.rewards.currentStreak === 0
-            ? 'No successful delivery days in your current streak yet.'
-            : 'Current consecutive successful delivery days'}
-        </Text>
+        {data.rewards ? <>
+          <Text variant="title" style={{ color: theme.primary }}>{data.rewards.currentStreak}</Text>
+          <Text style={{ color: theme.textSecondary }}>
+            {data.rewards.currentStreak === 0
+              ? 'No successful delivery days in your current streak yet.'
+              : 'Current consecutive successful delivery days'}
+          </Text>
+        </> : <Text style={{ color: theme.textSecondary }}>Streak temporarily unavailable.</Text>}
         <Link href={'/consumer/offers-rewards' as Href} asChild>
           <ActionButton title="View rewards progress" style={StyleSheet.flatten(styles.secondaryButton)} />
         </Link>

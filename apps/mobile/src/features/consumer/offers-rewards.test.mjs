@@ -69,12 +69,18 @@ test('offers and rewards screen renders API-backed populated, empty, loading and
   assert.match(wallet, /setRechargeOffers\(null\)/);
 });
 
-test('consumer home loads and displays the server-provided delivery streak', async () => {
+test('consumer home preserves core data when rewards fail and renders successful streak values', async () => {
   const home = await readFile(new URL('../../app/consumer/index.tsx', import.meta.url), 'utf8');
   assert.match(home, /getConsumerRewardSummary\(accessToken\)/);
-  assert.match(home, /rewards: ConsumerRewardSummaryContract/);
+  assert.match(home, /Promise\.allSettled\(/);
+  assert.match(home, /walletResult\.status === 'rejected'/);
+  assert.match(home, /subscriptionsResult\.status === 'rejected'/);
+  assert.match(home, /productsResult\.status === 'rejected'/);
+  assert.match(home, /rewards: rewardsResult\.status === 'fulfilled' \? rewardsResult\.value : null/);
   assert.match(home, /data\.rewards\.currentStreak/);
   assert.match(home, /No successful delivery days in your current streak yet\./);
+  assert.match(home, /Current consecutive successful delivery days/);
+  assert.match(home, /Streak temporarily unavailable\./);
   assert.match(home, /Loading your home/);
   assert.match(home, /Home could not load/);
   assert.match(home, /No overview available/);
