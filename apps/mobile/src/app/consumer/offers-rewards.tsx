@@ -75,7 +75,7 @@ export default function ConsumerOffersRewardsScreen() {
           <Text style={{ color: theme.primary, fontWeight: '700' }}>
             Estimated order savings: {formatRupees(offer.estimatedSavingsPaise)}
           </Text>
-          {offer.selectedForTransaction ? <Text>Selected for the next scheduled order</Text> : null}
+          {offer.selectedForTransaction ? <Text>Best eligible offer for your next scheduled order</Text> : null}
           <Text style={{ color: theme.textSecondary }}>Valid until {new Date(offer.endsAt).toLocaleDateString()}</Text>
         </View>
       ))}

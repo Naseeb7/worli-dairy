@@ -1,4 +1,6 @@
 import type {
+  AdminOfferContract,
+  AdminRewardConfigurationContract,
   AdminCustomerDetailsContract,
   AdminCustomerListItemContract,
   AdminRiderContract,
@@ -7,6 +9,11 @@ import type {
   DeliveryActionContract,
   DeliveryStopContract,
   OrderContract,
+  OfferUsageReportContract,
+  RiderRouteContract,
+  RiderRouteCreatedContract,
+  RouteStopsUpdatedContract,
+  UserRole,
 } from '@worli-dairy/shared';
 
 import { apiRequest } from '@/services/api-client';
@@ -14,6 +21,121 @@ import type { Product } from '@/features/consumer/types';
 
 export type AdminProductInput = Pick<Product, 'name' | 'description' | 'pricePaise' | 'quantity' | 'unit' | 'isActive'>;
 export type AdminProductPatch = Partial<AdminProductInput>;
+
+export type AdminUserAssignmentRecord = {
+  _id: string;
+  name: string;
+  phone: string;
+  role: UserRole;
+  isActive: boolean;
+  assignedRiderId?: string;
+  assignedRouteId?: string;
+  routeStopOrder?: number;
+};
+
+export type AdminRouteInput = { name: string; riderId: string };
+export type AdminRoutePatch = {
+  name?: string;
+  riderId?: string;
+  isActive?: boolean;
+  reason?: string;
+  confirmStartedRoute?: boolean;
+};
+
+export type AdminOfferInput = Pick<AdminOfferContract,
+  'name' | 'type' | 'status' | 'valueType' | 'value' | 'eligibilityAudience' | 'startsAt' | 'endsAt' | 'perCustomerUsageLimit'
+> & Pick<AdminOfferContract, 'description'>;
+export type AdminOfferPatch = Partial<AdminOfferInput>;
+export type AdminBusinessSettings = {
+  _id: 'app';
+  subscriptionCutoff: string;
+  riderLockout: string;
+  timezone: string;
+  pendingRevision: null | {
+    revision: number;
+    effectiveAt: string;
+    subscriptionCutoff: string;
+    riderLockout: string;
+    timezone: string;
+  };
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+export async function listAdminRoutes(accessToken: string): Promise<RiderRouteContract[]> {
+  const response = await apiRequest<{ routes: RiderRouteContract[] }>('/admin/routes', { accessToken });
+  return response.data.routes;
+}
+
+export async function listAdminUsers(accessToken: string): Promise<AdminUserAssignmentRecord[]> {
+  const response = await apiRequest<AdminUserAssignmentRecord[]>('/users', { accessToken });
+  return response.data;
+}
+
+export async function createAdminRoute(accessToken: string, input: AdminRouteInput): Promise<RiderRouteCreatedContract> {
+  const response = await apiRequest<RiderRouteCreatedContract>('/admin/routes', { method: 'POST', accessToken, body: input });
+  return response.data;
+}
+
+export async function updateAdminRoute(accessToken: string, routeId: string, input: AdminRoutePatch): Promise<RiderRouteCreatedContract> {
+  const response = await apiRequest<RiderRouteCreatedContract>(`/admin/routes/${encodeURIComponent(routeId)}`, { method: 'PATCH', accessToken, body: input });
+  return response.data;
+}
+
+export async function replaceAdminRouteStops(
+  accessToken: string,
+  routeId: string,
+  input: { customerIds: string[]; reason: string; confirmStartedRoute: boolean },
+): Promise<RouteStopsUpdatedContract> {
+  const response = await apiRequest<RouteStopsUpdatedContract>(`/admin/routes/${encodeURIComponent(routeId)}/stops`, { method: 'PUT', accessToken, body: input });
+  return response.data;
+}
+
+export async function listAdminOffers(accessToken: string): Promise<AdminOfferContract[]> {
+  const response = await apiRequest<{ offers: AdminOfferContract[] }>('/admin/offers', { accessToken });
+  return response.data.offers;
+}
+
+export async function getAdminOfferUsage(accessToken: string, offerId: string): Promise<OfferUsageReportContract> {
+  const response = await apiRequest<OfferUsageReportContract>(`/admin/offers/${encodeURIComponent(offerId)}/usage`, { accessToken });
+  return response.data;
+}
+
+export async function createAdminOffer(accessToken: string, input: AdminOfferInput): Promise<AdminOfferContract> {
+  const response = await apiRequest<AdminOfferContract>('/admin/offers', { method: 'POST', accessToken, body: input });
+  return response.data;
+}
+
+export async function updateAdminOffer(accessToken: string, offerId: string, input: AdminOfferPatch): Promise<AdminOfferContract> {
+  const response = await apiRequest<AdminOfferContract>(`/admin/offers/${encodeURIComponent(offerId)}`, { method: 'PATCH', accessToken, body: input });
+  return response.data;
+}
+
+export async function getAdminRewardConfiguration(accessToken: string): Promise<AdminRewardConfigurationContract> {
+  const response = await apiRequest<AdminRewardConfigurationContract>('/admin/rewards/configuration', { accessToken });
+  return response.data;
+}
+
+export async function updateAdminRewardConfiguration(
+  accessToken: string,
+  milestones: AdminRewardConfigurationContract['milestones'],
+): Promise<AdminRewardConfigurationContract> {
+  const response = await apiRequest<AdminRewardConfigurationContract>('/admin/rewards/configuration', { method: 'PUT', accessToken, body: { milestones } });
+  return response.data;
+}
+
+export async function getAdminBusinessSettings(accessToken: string): Promise<AdminBusinessSettings> {
+  const response = await apiRequest<AdminBusinessSettings>('/settings', { accessToken });
+  return response.data;
+}
+
+export async function updateAdminBusinessSettings(
+  accessToken: string,
+  input: Pick<AdminBusinessSettings, 'subscriptionCutoff' | 'riderLockout'>,
+): Promise<AdminBusinessSettings> {
+  const response = await apiRequest<AdminBusinessSettings>('/settings', { method: 'PATCH', accessToken, body: input });
+  return response.data;
+}
 
 export async function getTomorrowDemand(accessToken: string): Promise<AdminTomorrowDemandContract> {
   const response = await apiRequest<AdminTomorrowDemandContract>('/admin/demand/tomorrow', { accessToken });

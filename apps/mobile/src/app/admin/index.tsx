@@ -78,7 +78,11 @@ export default function AdminHome() {
             <ActionButton title="Customers" onPress={() => router.push('/admin/customers' as Href)} />
             <ActionButton title="Create rider" onPress={() => router.push('/admin/riders' as Href)} />
             <ActionButton title="Route delivery status" onPress={() => router.push('/admin/routes-status' as Href)} />
+            <ActionButton title="Route management" onPress={() => router.push('/admin/routes' as Href)} />
             <ActionButton title="Product catalogue" onPress={() => router.push('/admin/catalog')} />
+            <ActionButton title="Offers" onPress={() => router.push('/admin/offers' as Href)} />
+            <ActionButton title="Reward configuration" onPress={() => router.push('/admin/rewards' as Href)} />
+            <ActionButton title="Business settings" onPress={() => router.push('/admin/settings' as Href)} />
           </View>
         </ScrollView>
       ) : null}

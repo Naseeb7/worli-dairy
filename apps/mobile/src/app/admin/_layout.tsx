@@ -15,6 +15,10 @@ export default function AdminLayout() {
       <Tabs.Screen name="customer/[id]" options={{ href: null }} />
       <Tabs.Screen name="riders" options={{ href: null }} />
       <Tabs.Screen name="routes-status" options={{ href: null }} />
+      <Tabs.Screen name="routes" options={{ href: null }} />
+      <Tabs.Screen name="offers" options={{ href: null }} />
+      <Tabs.Screen name="rewards" options={{ href: null }} />
+      <Tabs.Screen name="settings" options={{ href: null }} />
       <Tabs.Screen name="sign-in" options={{ href: null }} />
     </Tabs>
   </RoleRouteGuard>;
