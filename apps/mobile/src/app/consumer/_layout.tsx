@@ -16,6 +16,7 @@ export default function ConsumerLayout() {
       <Tabs.Screen name="add-on" options={{ href: null }} />
       <Tabs.Screen name="delivery-calendar" options={{ href: null }} />
       <Tabs.Screen name="delivery-instructions" options={{ href: null }} />
+      <Tabs.Screen name="offers-rewards" options={{ href: null }} />
     </Tabs>
   </RoleRouteGuard>;
 }

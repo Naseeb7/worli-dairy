@@ -13,6 +13,7 @@ import { useSession } from '@/features/auth/session-context';
 import { formatRupees } from '@/features/consumer/format';
 import {
   createWalletRecharge,
+  listConsumerEligibleOffers,
   getWalletRecharge,
   getWallet,
   listWalletRecharges,
@@ -32,6 +33,7 @@ import {
 import { RazorpayCheckout, type RazorpayCheckoutResult } from '@/features/consumer/razorpay-checkout';
 import { clearRechargeAttempt, getRechargeAttempt, saveRechargeAttempt } from '@/features/consumer/recharge-attempt-store';
 import type { Recharge, RechargeCreation, Wallet, WalletTransaction } from '@/features/consumer/types';
+import type { ConsumerOfferContract } from '@worli-dairy/shared';
 import { useTheme } from '@/hooks/use-theme';
 
 type CreateAttempt = { amountPaise: number; idempotencyKey: string; rechargeId?: string };
@@ -75,6 +77,11 @@ function ConsumerWalletSession({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const [rechargeOffers, setRechargeOffers] = useState<ConsumerOfferContract[] | null>(null);
+  const [offersAmountPaise, setOffersAmountPaise] = useState<number | null>(null);
+  const [offersLoading, setOffersLoading] = useState(false);
+  const [offersError, setOffersError] = useState('');
+  const offersRequestRef = useRef(0);
 
   useEffect(() => {
     const sessionGuard = createRechargeSessionGuard(sessionKey);
@@ -208,6 +215,28 @@ function ConsumerWalletSession({
     void startRecharge(getRechargeCreateAttempt(null, user.id, amountPaise));
   }, [amount, busy, checkoutAttempt, createAttempt, pendingRechargeId, recharges, startRecharge, user]);
 
+  const previewRechargeOffers = useCallback(async () => {
+    const amountPaise = parseRechargeAmountToPaise(amount);
+    if (amountPaise === null || !isCurrentSession()) return;
+    const requestId = ++offersRequestRef.current;
+    setOffersLoading(true);
+    setOffersError('');
+    setRechargeOffers(null);
+    setOffersAmountPaise(amountPaise);
+    try {
+      const eligible = await listConsumerEligibleOffers(accessToken, 'recharge', amountPaise);
+      if (offersRequestRef.current !== requestId || !isCurrentSession()) return;
+      setRechargeOffers(eligible);
+    } catch (cause) {
+      if (offersRequestRef.current !== requestId || !isCurrentSession()) return;
+      if (isUnauthorizedError(cause)) signOut();
+      setOffersError(cause instanceof Error ? cause.message : 'Recharge offers could not load.');
+      setOffersAmountPaise(null);
+    } finally {
+      if (offersRequestRef.current === requestId && isCurrentSession()) setOffersLoading(false);
+    }
+  }, [accessToken, amount, isCurrentSession, signOut]);
+
   const handleCheckoutResult = useCallback(async (result: RazorpayCheckoutResult) => {
     if (!isCurrentSession() || !checkoutAttempt || !user || busy) return;
     setBusy(true);
@@ -331,11 +360,34 @@ function ConsumerWalletSession({
           keyboardType="decimal-pad"
           value={amount}
           editable={!createAttempt && !busy}
-          onChangeText={(value) => { setAmount(value); setError(''); }}
+          onChangeText={(value) => {
+            offersRequestRef.current += 1;
+            setOffersLoading(false);
+            setRechargeOffers(null);
+            setOffersAmountPaise(null);
+            setOffersError('');
+            setAmount(value);
+            setError('');
+          }}
           placeholder="Amount in ₹"
           placeholderTextColor={theme.textSecondary}
           style={[styles.amountInput, { color: theme.text, borderColor: theme.border, backgroundColor: theme.background }]}
         />
+        <ActionButton title={offersLoading ? 'Loading recharge offers…' : 'Preview recharge offers'} onPress={() => void previewRechargeOffers()} disabled={offersLoading || parseRechargeAmountToPaise(amount) === null} />
+        {offersError ? <StatePanel kind="error" title="Recharge offers could not load" message={offersError} /> : null}
+        {rechargeOffers && offersAmountPaise !== null ? (
+          <View style={styles.credits}>
+            <Text variant="heading">Offers for {formatRupees(offersAmountPaise)}</Text>
+            {rechargeOffers.length === 0 ? <Text style={{ color: theme.textSecondary }}>No eligible recharge offers for this amount.</Text> : rechargeOffers.map((offer) => (
+              <View key={offer.id} style={styles.credits}>
+                <Text variant="heading">{offer.name}</Text>
+                {offer.description ? <Text style={{ color: theme.textSecondary }}>{offer.description}</Text> : null}
+                <Text style={{ color: theme.primary, fontWeight: '700' }}>Estimated recharge bonus: {formatRupees(offer.estimatedSavingsPaise)}</Text>
+                {offer.selectedForTransaction ? <Text>Selected for this recharge preview</Text> : null}
+              </View>
+            ))}
+          </View>
+        ) : null}
         {checkoutAttempt && !checkoutAttempt.result ? (
           <ActionButton title="Resume payment" onPress={() => setCheckoutVisible(true)} disabled={busy} />
         ) : checkoutAttempt?.result ? (
@@ -421,5 +473,6 @@ function transactionTypeLabel(type: WalletTransaction['type']): string {
     case 'delivery_debit': return 'Delivery debit';
     case 'recharge_principal_credit': return 'Recharge principal';
     case 'recharge_bonus_credit': return 'Recharge bonus';
+    case 'reward_credit': return 'Milestone reward';
   }
 }

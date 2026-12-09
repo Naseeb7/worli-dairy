@@ -5,6 +5,8 @@ import type {
   ConsumerCalendarEntry,
   ConsumerDeliveryInstructionsContract,
   CreateRechargeResponseContract,
+  ConsumerOfferContract,
+  ConsumerRewardSummaryContract,
   RechargeContract,
 } from '@worli-dairy/shared';
 import type { Product, Subscription, SubscriptionFrequency, Wallet, WalletTransaction } from './types';
@@ -21,6 +23,22 @@ export type UpdateSubscriptionInput = Partial<Pick<CreateSubscriptionInput, 'pro
 
 export async function listProducts(): Promise<Product[]> {
   const response = await apiRequest<Product[]>('/products');
+  return response.data;
+}
+
+export async function listConsumerEligibleOffers(
+  accessToken: string,
+  transactionType: 'order' | 'recharge',
+  transactionAmountPaise?: number,
+): Promise<ConsumerOfferContract[]> {
+  const query = new URLSearchParams({ transactionType });
+  if (transactionAmountPaise !== undefined) query.set('transactionAmountPaise', String(transactionAmountPaise));
+  const response = await apiRequest<{ offers: ConsumerOfferContract[] }>(`/offers/eligible?${query}`, { accessToken });
+  return response.data.offers;
+}
+
+export async function getConsumerRewardSummary(accessToken: string): Promise<ConsumerRewardSummaryContract> {
+  const response = await apiRequest<ConsumerRewardSummaryContract>('/rewards/me', { accessToken });
   return response.data;
 }
 
