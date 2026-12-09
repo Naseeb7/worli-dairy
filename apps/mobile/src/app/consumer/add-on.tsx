@@ -17,6 +17,7 @@ import { formatRupees } from '@/features/consumer/format';
 import type { Product } from '@/features/consumer/types';
 import { getConsumerAddOnState, saveConsumerAddOnState } from '@/features/consumer/add-on-attempt-store';
 import type { AddOnAttempt } from '@/features/consumer/add-on-attempt-repository';
+import { getAddOnSubmission } from '@/features/consumer/add-on-workflows.mjs';
 import { useTheme } from '@/hooks/use-theme';
 
 export default function ConsumerAddOnScreen() {
@@ -39,33 +40,45 @@ function ConsumerAddOnSession({
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [stateReady, setStateReady] = useState(false);
   const [notice, setNotice] = useState('');
   const [loadVersion, setLoadVersion] = useState(0);
 
   useEffect(() => {
     let active = true;
-    void Promise.all([listProducts(), getConsumerAddOnState(userId)]).then(([catalogue, state]) => {
+    void Promise.allSettled([listProducts(), getConsumerAddOnState(userId)]).then(([catalogueResult, stateResult]) => {
       if (!active) return;
-      setProducts(catalogue.filter((product) => product.isActive));
-      if (state.attempt) {
-        setAttempt(state.attempt);
-        setProductId(state.attempt.productId);
-        setQuantity(String(state.attempt.quantity));
+      if (catalogueResult.status === 'fulfilled') {
+        setProducts(catalogueResult.value.filter((product) => product.isActive));
+        setLoadError('');
+      } else {
+        setLoadError(catalogueResult.reason instanceof Error ? catalogueResult.reason.message : 'Could not load active products.');
       }
-      setResult(state.lastResult);
-    }).catch((cause: unknown) => {
-      if (!active) return;
-      if (isUnauthorizedError(cause)) signOut();
-      setError(cause instanceof Error ? cause.message : 'Could not load products or saved request state.');
+      if (stateResult.status === 'fulfilled') {
+        setStateReady(true);
+        if (stateResult.value.attempt) {
+          setAttempt(stateResult.value.attempt);
+          setProductId(stateResult.value.attempt.productId);
+          setQuantity(String(stateResult.value.attempt.quantity));
+        }
+        setResult(stateResult.value.lastResult);
+      } else {
+        setLoadError(stateResult.reason instanceof Error ? `Saved request state could not be loaded: ${stateResult.reason.message}` : 'Saved request state could not be loaded.');
+      }
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [loadVersion, signOut, userId]);
 
   async function submit() {
     if (busyRef.current) return;
+    if (!stateReady) {
+      setError('Saved request state is not available yet. Reload before submitting.');
+      return;
+    }
     const selectedProductId = attempt?.productId ?? productId;
     const parsedQuantity = attempt?.quantity ?? Number(quantity);
-    if (!products.some((product) => product._id === selectedProductId)) {
+    if (!attempt && !products.some((product) => product._id === selectedProductId)) {
       setError('Select an active product.');
       return;
     }
@@ -74,11 +87,8 @@ function ConsumerAddOnSession({
       return;
     }
 
-    const currentAttempt = attempt ?? {
-      productId: selectedProductId,
-      quantity: parsedQuantity,
-      idempotencyKey: `${userId}:${Date.now()}:${Math.random().toString(36).slice(2)}`.slice(0, 128),
-    };
+    const currentAttempt = getAddOnSubmission(attempt, selectedProductId, parsedQuantity, () =>
+      `${userId}:${Date.now()}:${Math.random().toString(36).slice(2)}`.slice(0, 128));
     busyRef.current = true;
     setBusy(true);
     setError('');
@@ -104,28 +114,40 @@ function ConsumerAddOnSession({
     }
   }
 
-  const selectedProduct = products.find((product) => product._id === (attempt?.productId ?? productId));
+  const selectedProduct = products.find((product) => product._id === productId);
   if (loading) return <AppScreen><StatePanel kind="loading" title="Loading add-on form" message="Getting active products and any pending request." /></AppScreen>;
-  if (error && products.length === 0) return (
+  if ((loadError && !attempt && products.length === 0) || (!stateReady && !loading)) return (
     <AppScreen>
       <Text variant="title">One-time add-on</Text>
-      <StatePanel kind="error" title="Add-on form could not load" message={error} />
-      <ActionButton title="Try again" onPress={() => { setError(''); setLoading(true); setLoadVersion((version) => version + 1); }} />
+      <StatePanel kind="error" title="Add-on form could not load" message={loadError || error || 'Saved request state could not be loaded.'} />
+      <ActionButton title="Try again" onPress={() => { setError(''); setLoadError(''); setStateReady(false); setLoading(true); setLoadVersion((version) => version + 1); }} />
     </AppScreen>
   );
 
   return (
     <AppScreen>
       <Text variant="title">One-time add-on</Text>
-      <Text>Select an active product and quantity. The backend chooses the eligible delivery date.</Text>
-      {products.length === 0 ? <StatePanel title="No active products" message="There are no active products available for an add-on." /> : null}
-      {products.map((product) => (
+      <Text>{attempt ? 'Retry the saved add-on request exactly as originally submitted.' : 'Select an active product and quantity. The backend chooses the eligible delivery date.'}</Text>
+      {attempt ? (
+        <View style={[styles.result, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
+          <Text variant="heading">Existing request retry</Text>
+          <Text>Original product ID: {attempt.productId}</Text>
+          <Text>Original quantity: {attempt.quantity}</Text>
+          <Text>Original idempotency key: {attempt.idempotencyKey}</Text>
+          {!products.some((product) => product._id === attempt.productId) ? (
+            <Text>The product is no longer in the active catalogue. The original request remains retryable.</Text>
+          ) : null}
+        </View>
+      ) : null}
+      {loadError ? <StatePanel kind="error" title={attempt ? 'Catalogue unavailable' : 'Products could not load'} message={loadError} /> : null}
+      {!attempt && products.length === 0 ? <StatePanel title="No active products" message="There are no active products available for a new add-on." /> : null}
+      {!attempt && products.map((product) => (
         <ActionButton
           key={product._id}
           title={`${product.name} — ${product.quantity} ${product.unit}, ${formatRupees(product.pricePaise)}`}
-          disabled={Boolean(attempt) || busy}
+          disabled={busy}
           onPress={() => setProductId(product._id)}
-          style={StyleSheet.flatten([styles.product, { backgroundColor: product._id === (attempt?.productId ?? productId) ? theme.primary : theme.backgroundElement, borderColor: theme.border }])}
+          style={StyleSheet.flatten([styles.product, { backgroundColor: product._id === productId ? theme.primary : theme.backgroundElement, borderColor: theme.border }])}
         />
       ))}
       <TextInput
@@ -139,7 +161,7 @@ function ConsumerAddOnSession({
       {attempt ? <Text>Request status: awaiting confirmation. Retry will use the original product, quantity and idempotency key.</Text> : null}
       {error ? <StatePanel kind="error" title="Request not confirmed" message={error} /> : null}
       {notice ? <StatePanel kind="success" title="Request status" message={notice} /> : null}
-      <ActionButton title={busy ? 'Scheduling…' : attempt ? 'Retry same request' : 'Schedule add-on'} disabled={busy || products.length === 0 || !selectedProduct} onPress={() => void submit()} />
+      <ActionButton title={busy ? 'Scheduling…' : attempt ? 'Retry same request' : 'Schedule add-on'} disabled={busy || !stateReady || (!attempt && (Boolean(loadError) || products.length === 0 || !selectedProduct))} onPress={() => void submit()} />
       {result ? (
         <View style={[styles.result, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
           <Text variant="heading">Latest add-on</Text>

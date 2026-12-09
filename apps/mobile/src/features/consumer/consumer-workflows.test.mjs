@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import ts from 'typescript';
 
+import { getAddOnSubmission } from './add-on-workflows.mjs';
+
 async function importTypeScriptSource(source) {
   const output = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
@@ -19,12 +21,13 @@ test('consumer API uses the backend add-on, calendar and delivery-instructions c
     { id: 'addon-1', productId: 'product-1', productName: 'Milk', quantity: 2, deliveryDate: '2026-12-10', status: 'pending', replayed: true },
     { entries: [{ deliveryDate: '2026-12-10', status: 'delivered', items: [{ productId: 'product-1', productName: 'Milk', quantity: 2, unit: 'L' }], reason: undefined }] },
     { deliveryInstructions: 'Leave at side gate' },
+    { deliveryInstructions: 'Use the side gate' },
     {},
   ];
   globalThis.fetch = async (url, options) => {
     calls.push({ url: String(url), options });
     return new Response(JSON.stringify({ success: true, data: payloads[calls.length - 1] }), {
-      status: calls.length === 1 ? 200 : calls.length === 2 ? 200 : 200,
+      status: 200,
     });
   };
   t.after(() => {
@@ -46,6 +49,7 @@ test('consumer API uses the backend add-on, calendar and delivery-instructions c
   assert.equal(replay.deliveryDate, '2026-12-10');
   assert.equal((await api.listConsumerDeliveryCalendar('token', '2026-12-01', '2026-12-31'))[0].status, 'delivered');
   assert.equal((await api.updateConsumerDeliveryInstructions('token', 'Leave at side gate')).deliveryInstructions, 'Leave at side gate');
+  assert.equal((await api.updateConsumerDeliveryInstructions('token', 'Use the side gate')).deliveryInstructions, 'Use the side gate');
   assert.deepEqual(await api.updateConsumerDeliveryInstructions('token', null), {});
 
   assert.deepEqual(calls.map(({ url }) => url), [
@@ -53,11 +57,27 @@ test('consumer API uses the backend add-on, calendar and delivery-instructions c
     'http://localhost:5000/api/v1/deliveries/calendar?from=2026-12-01&to=2026-12-31',
     'http://localhost:5000/api/v1/users/me/delivery-instructions',
     'http://localhost:5000/api/v1/users/me/delivery-instructions',
+    'http://localhost:5000/api/v1/users/me/delivery-instructions',
   ]);
   assert.deepEqual(JSON.parse(calls[0].options.body), input);
   assert.deepEqual(JSON.parse(calls[2].options.body), { deliveryInstructions: 'Leave at side gate' });
-  assert.deepEqual(JSON.parse(calls[3].options.body), { deliveryInstructions: null });
+  assert.deepEqual(JSON.parse(calls[3].options.body), { deliveryInstructions: 'Use the side gate' });
+  assert.deepEqual(JSON.parse(calls[4].options.body), { deliveryInstructions: null });
   for (const call of calls) assert.equal(call.options.headers.get('Authorization'), 'Bearer token');
+});
+
+test('persisted add-on retries keep their original payload when the product is absent from active catalogue', () => {
+  const attempt = { productId: 'product-deactivated', quantity: 3, idempotencyKey: 'consumer-1:original-key' };
+  const activeProducts = [{ _id: 'other-product', isActive: true }];
+  assert.equal(activeProducts.some((product) => product._id === attempt.productId), false);
+  let createdKey = false;
+  const request = getAddOnSubmission(attempt, 'other-product', 1, () => {
+    createdKey = true;
+    return 'new-key';
+  });
+  assert.strictEqual(request, attempt);
+  assert.deepEqual(request, { productId: 'product-deactivated', quantity: 3, idempotencyKey: 'consumer-1:original-key' });
+  assert.equal(createdKey, false);
 });
 
 test('add-on attempt repository preserves the immutable request and replay result across restart', async () => {
@@ -88,6 +108,9 @@ test('consumer screens expose retry, explicit calendar range and server-confirme
   const calendar = await readFile(new URL('../../app/consumer/delivery-calendar.tsx', import.meta.url), 'utf8');
   const instructions = await readFile(new URL('../../app/consumer/delivery-instructions.tsx', import.meta.url), 'utf8');
   assert.match(addOn, /Retry same request/);
+  assert.match(addOn, /if \(!attempt && !products\.some/);
+  assert.match(addOn, /Existing request retry/);
+  assert.match(addOn, /no longer in the active catalogue/);
   assert.match(addOn, /created\.replayed/);
   assert.match(addOn, /Delivery date: \{result\.deliveryDate\}/);
   assert.match(addOn, /Add-on form could not load/);
