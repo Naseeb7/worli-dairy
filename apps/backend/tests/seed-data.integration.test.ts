@@ -1,5 +1,5 @@
 import mongoose from "mongoose";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { env } from "../src/config/env";
 import { seedCoreData } from "../src/seed/seed";
 import { User } from "../src/domains/users/user.model";
@@ -29,6 +29,7 @@ import { getTomorrowDemand } from "../src/domains/orders/order-demand.service";
 import { getRouteDeliveryStatus } from "../src/domains/routes/route-status.service";
 import { getAdminCustomer, listAdminCustomers } from "../src/domains/users/admin-customer.service";
 import { addBusinessDays } from "../src/utils/business-time";
+import { requestOtp, verifyOtp } from "../src/domains/auth/auth.service";
 
 const enabled = process.env.RUN_SEED_INTEGRATION_TESTS === "true";
 const integrationDescribe = enabled ? describe : describe.skip;
@@ -56,7 +57,10 @@ integrationDescribe("development seed operational data integration", () => {
     const business = await getActiveBusinessSettings();
     const today = business.lastBusinessDate;
     const firstHistoryDate = addBusinessDays(today, -7);
-    const consumers = await User.find({ role: "consumer", phone: /^900000\d{4}$/ }).sort({ phone: 1 }).lean();
+    const consumers = await User.find({ role: "consumer", $and: [{ phone: /^900000\d{4}$/ }, { phone: { $ne: "9000000021" } }] }).sort({ phone: 1 }).lean();
+    const noSubscriptionConsumer = await User.findOne({ phone: "9000000021", role: "consumer", isActive: true }).lean();
+    if (!noSubscriptionConsumer) throw new Error("Seeded no-subscription consumer is missing");
+    const allDemoConsumers = await User.countDocuments({ role: "consumer", phone: /^900000\d{4}$/ });
     const [products, riders, routes, subscriptions, offers, todayOrders] = await Promise.all([
       Product.find().lean(), User.find({ role: "rider", phone: /^911000000[12]$/ }).lean(),
       RiderRoute.find({ name: { $in: ["Bengaluru North Route", "Bengaluru South Route"] } }).lean(),
@@ -65,11 +69,25 @@ integrationDescribe("development seed operational data integration", () => {
       Order.find({ deliveryDate: today, status: "scheduled" }).lean(),
     ]);
 
-    expect(consumers.length).toBeGreaterThanOrEqual(20);
+    expect(consumers).toHaveLength(20);
+    expect(allDemoConsumers).toBe(21);
+    expect(noSubscriptionConsumer).toMatchObject({
+      name: "Demo Consumer 21",
+      isActive: true,
+      address: expect.stringContaining("Bengaluru"),
+      deliveryInstructions: expect.any(String),
+    });
+    expect(noSubscriptionConsumer).not.toHaveProperty("assignedRouteId");
+    expect(noSubscriptionConsumer).not.toHaveProperty("assignedRiderId");
     expect(products.length).toBeGreaterThanOrEqual(6);
     expect(riders).toHaveLength(2);
     expect(routes).toHaveLength(2);
-    expect(subscriptions.length).toBeGreaterThanOrEqual(20);
+    expect(subscriptions).toHaveLength(20);
+    expect(new Set(subscriptions.map((subscription) => String(subscription.userId))).size).toBe(20);
+    expect(await Subscription.countDocuments({ userId: noSubscriptionConsumer._id })).toBe(0);
+    await expect(requestOtp("9000000021")).resolves.toHaveProperty("message");
+    await expect(verifyOtp("9000000021", "123456")).resolves.toHaveProperty("token", expect.any(String));
+    await expect(listSubscriptions(String(noSubscriptionConsumer._id))).resolves.toEqual([]);
     expect(todayOrders.length).toBeGreaterThanOrEqual(20);
     expect(offers.map((offer) => offer.type).sort()).toEqual(["order_discount", "recharge_bonus"]);
 
@@ -127,6 +145,20 @@ integrationDescribe("development seed operational data integration", () => {
     expect(customer.subscriptions.length).toBeGreaterThan(0);
     expect(customer.walletBalancePaise).toBeGreaterThan(0);
 
+    const oldSeedSubscriptionId = new mongoose.Types.ObjectId(createHash("sha256")
+      .update(`subscription:${String(noSubscriptionConsumer._id)}`).digest("hex").slice(0, 24));
+    await Subscription.create({
+      _id: oldSeedSubscriptionId,
+      userId: noSubscriptionConsumer._id,
+      productId: products[0]._id,
+      quantity: 1,
+      frequency: "daily",
+      startDate: today,
+      status: "active",
+    });
+    const preservedConsumerSubscriptions = await Subscription.find({ userId: { $in: consumers.map((consumer) => consumer._id) } })
+      .sort({ userId: 1, _id: 1 }).lean();
+
     const countsBefore = {
       users: await User.countDocuments(), products: await Product.countDocuments(), subscriptions: await Subscription.countDocuments(),
       orders: await Order.countDocuments(), actions: await DeliveryAction.countDocuments(), ledger: await WalletTransaction.countDocuments(),
@@ -146,6 +178,7 @@ integrationDescribe("development seed operational data integration", () => {
     await expect(seedCoreData()).rejects.toThrow("forced generation item repair failure");
     failPendingItemRepair.mockRestore();
     expect((await OrderGenerationRun.findById(currentRun?._id).lean())?.status).toBe("running");
+    expect(await Subscription.countDocuments({ userId: noSubscriptionConsumer._id })).toBe(0);
     expect(await OrderGenerationItem.countDocuments({ runId: currentRun?._id, userId: { $in: consumers.map((consumer) => consumer._id) }, status: "completed" }))
       .toBeLessThan(consumers.length);
 
@@ -155,7 +188,9 @@ integrationDescribe("development seed operational data integration", () => {
       orders: await Order.countDocuments(), actions: await DeliveryAction.countDocuments(), ledger: await WalletTransaction.countDocuments(),
       runs: await OrderGenerationRun.countDocuments(), items: await OrderGenerationItem.countDocuments(),
     };
-    expect(countsAfter).toEqual(countsBefore);
+    expect({ ...countsAfter, subscriptions: countsAfter.subscriptions + 1 }).toEqual(countsBefore);
+    expect(await Subscription.find({ userId: { $in: consumers.map((consumer) => consumer._id) } }).sort({ userId: 1, _id: 1 }).lean())
+      .toEqual(preservedConsumerSubscriptions);
     expect(await Wallet.find().sort({ userId: 1 }).select("userId balancePaise").lean()).toEqual(balancesBefore);
     const repairedRun = await OrderGenerationRun.findOne({ businessDate: today }).lean();
     expect(repairedRun?.status).toBe("completed");

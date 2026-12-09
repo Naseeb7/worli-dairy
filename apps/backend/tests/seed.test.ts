@@ -65,7 +65,7 @@ describe("seedCoreData", () => {
     await seedCoreData();
     await seedCoreData();
 
-    expect(User.updateOne).toHaveBeenCalledTimes(174);
+    expect(User.updateOne).toHaveBeenCalledTimes(172);
     expect(RiderRoute.updateOne).toHaveBeenCalledTimes(4);
     expect(Product.updateOne).toHaveBeenCalledTimes(12);
     expect(Settings.updateOne).toHaveBeenCalledTimes(2);
@@ -93,7 +93,15 @@ describe("seedCoreData", () => {
       routeStopOrder: 1,
     });
     expect(users.get("9000000003")?.address).toEqual(expect.stringContaining("Bengaluru"));
-    expect([...users.entries()].filter(([phone, user]) => phone.startsWith("900000") && user.assignedRouteId)).toHaveLength(20);
+    expect(users.get("9000000021")).toMatchObject({
+      name: "Demo Consumer 21",
+      role: "consumer",
+      isActive: true,
+      address: expect.stringContaining("Bengaluru"),
+      deliveryInstructions: expect.any(String),
+    });
+    expect(users.get("9000000021")).not.toHaveProperty("assignedRouteId");
+    expect([...users.entries()].filter(([phone, user]) => phone >= "9000000001" && phone <= "9000000020" && user.assignedRouteId)).toHaveLength(19);
     expect([...users.values()].filter((user) => user.role === "consumer")).toHaveLength(20);
     expect([...users.values()].filter((user) => user.role === "rider")).toHaveLength(2);
     expect([...users.values()].filter((user) => user.role === "admin").length).toBeGreaterThanOrEqual(1);

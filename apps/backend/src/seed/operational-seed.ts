@@ -15,6 +15,7 @@ import { Wallet, WalletTransaction } from "../domains/wallet/wallet.model";
 import { Offer } from "../domains/offers/offer.model";
 import { RewardConfiguration } from "../domains/rewards/reward-configuration.model";
 import { reconcileCustomerStreak } from "../domains/rewards/reward.service";
+import { DEMO_NO_SUBSCRIPTION_PHONE } from "./seed.constants";
 
 const DEMO_OPENING_BALANCE_PAISE = 1_000_000;
 const SEED_LEDGER_KEY = "seed:demo-opening-balance:v1";
@@ -261,8 +262,15 @@ async function processCustomerDate(
 /** Seeds coherent demonstration subscriptions, wallet ledger, generated orders and delivery history. */
 export async function seedOperationalData(now = new Date()): Promise<void> {
   const phonePattern = /^900000\d{4}$/;
-  const consumers = await User.find({ phone: phonePattern, role: "consumer", isActive: true }).sort({ phone: 1 }).lean();
+  const consumers = await User.find({ phone: phonePattern, role: "consumer", isActive: true, $nor: [{ phone: DEMO_NO_SUBSCRIPTION_PHONE }] }).sort({ phone: 1 }).lean();
   if (consumers.length < 20) throw new Error(`Expected at least 20 active demo consumers; found ${consumers.length}`);
+  const noSubscriptionConsumer = await User.findOne({ phone: DEMO_NO_SUBSCRIPTION_PHONE, role: "consumer", isActive: true }).select("_id").lean();
+  if (noSubscriptionConsumer) {
+    await Subscription.deleteOne({
+      _id: demoId(`subscription:${String(noSubscriptionConsumer._id)}`),
+      userId: noSubscriptionConsumer._id,
+    });
+  }
   const admin = await User.findOne({ phone: "9220000001", role: "admin", isActive: true }).lean();
   if (!admin) throw new Error("Active demo Admin is required for seed data");
   const productDocs = await Product.find().sort({ _id: 1 }).lean();
