@@ -5,6 +5,7 @@ import { getValidated, validateRequest } from "../../middleware/validate-request
 import { sendSuccess } from "../../utils/api-response";
 import { MAX_AUDIT_REASON_LENGTH } from "../../utils/validation-limits";
 import { getActiveBusinessSettings } from "../settings/business-calendar.service";
+import { getRouteDeliveryStatus } from "./route-status.service";
 import {
   createRiderRoute,
   listRiderRoutes,
@@ -46,6 +47,7 @@ const reassignOrderSchema = z.object({
 
 router.use(authenticate, authorizeRole("admin"));
 router.get("/routes", async (_req, res) => sendSuccess(res, { routes: await listRiderRoutes() }));
+router.get("/routes/delivery-status", async (_req, res) => sendSuccess(res, await getRouteDeliveryStatus()));
 router.post("/routes", validateRequest(createSchema), async (req, res) => {
   const { body } = getValidated<z.infer<typeof createSchema>>(req);
   sendSuccess(res, await createRiderRoute(body.name, body.riderId), { statusCode: 201 });
