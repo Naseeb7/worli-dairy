@@ -3,6 +3,7 @@ import type {
   RiderAssignedRouteStateContract,
   RiderDeliveryActionRequestContract,
   RiderDeliveryActionResultContract,
+  RiderTodayDeliveriesContract,
   RiderProductLoadContract,
   RiderRouteStartContract,
 } from '@worli-dairy/shared';
@@ -10,8 +11,13 @@ import type {
 import { apiRequest } from '@/services/api-client';
 
 export async function listTodayDeliveries(accessToken: string): Promise<DeliveryStopContract[]> {
-  const response = await apiRequest<{ stops: DeliveryStopContract[] }>('/deliveries/today', { accessToken });
+  const response = await apiRequest<RiderTodayDeliveriesContract>('/deliveries/today', { accessToken });
   return response.data.stops;
+}
+
+export async function getTodayDeliveriesSnapshot(accessToken: string): Promise<RiderTodayDeliveriesContract> {
+  const response = await apiRequest<RiderTodayDeliveriesContract>('/deliveries/today', { accessToken });
+  return response.data;
 }
 
 export async function getTodayLoadSummary(accessToken: string): Promise<RiderProductLoadContract[]> {

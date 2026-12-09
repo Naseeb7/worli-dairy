@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Linking, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 
-import type { DeliveryStopContract, RiderDeliveryActionRequestContract, RiderNotDeliveredReason } from '@worli-dairy/shared';
+import type { DeliveryStopContract, RiderDeliveryActionRequestContract, RiderDeliveryWindowContract, RiderNotDeliveredReason } from '@worli-dairy/shared';
 import { RIDER_NOT_DELIVERED_REASONS } from '@worli-dairy/shared';
 import { ActionButton } from '@/components/ui/action-button';
 import { AppScreen } from '@/components/ui/app-screen';
@@ -10,17 +10,35 @@ import { Spacing } from '@/constants/theme';
 import { isUnauthorizedError } from '@/features/auth/api';
 import { useSession } from '@/features/auth/session-context';
 import { getRiderActionQueue } from '@/features/rider/storage';
-import { listTodayDeliveries, submitDeliveryAction } from '@/features/rider/api';
+import { getTodayDeliveriesSnapshot, listTodayDeliveries, submitDeliveryAction } from '@/features/rider/api';
 import { captureDeliveryEvidence } from '@/features/rider/location';
 import { getStopMapsUrl } from '@/features/rider/navigation';
 import { synchronizeRiderActions } from '@/features/rider/queue-sync';
 import type { RiderActionQueueEntry } from '@/features/rider/action-queue';
 import { useTheme } from '@/hooks/use-theme';
 
+const DELIVERY_WINDOW_FRESHNESS_MS = 30_000;
+type WindowGuard = { window: RiderDeliveryWindowContract; receivedAt: number };
+
+function deliveryWindowFreshnessMs(window: RiderDeliveryWindowContract): number {
+  const closesAt = Date.parse(window.closesAt);
+  const issuedAt = Date.parse(window.issuedAt);
+  if (!Number.isFinite(closesAt) || !Number.isFinite(issuedAt)) return 0;
+  return Math.min(DELIVERY_WINDOW_FRESHNESS_MS, Math.max(0, closesAt - issuedAt));
+}
+
+function isFreshOpenWindow(guard: WindowGuard | null): boolean {
+  return guard !== null && guard.window.state === 'open'
+    && performance.now() - guard.receivedAt <= deliveryWindowFreshnessMs(guard.window);
+}
+
 export default function RiderDeliveries() {
   const theme = useTheme();
   const { accessToken, user, signOut } = useSession();
   const [stops, setStops] = useState<DeliveryStopContract[]>([]);
+  const [deliveryWindow, setDeliveryWindow] = useState<RiderDeliveryWindowContract | null>(null);
+  const [windowReceivedAt, setWindowReceivedAt] = useState<number | null>(null);
+  const [windowExpired, setWindowExpired] = useState(false);
   const [queue, setQueue] = useState<RiderActionQueueEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -28,6 +46,7 @@ export default function RiderDeliveries() {
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [navigationError, setNavigationError] = useState<{ orderId: string; message: string } | null>(null);
+  const windowGuard = useRef<WindowGuard | null>(null);
 
   const loadQueue = useCallback(async () => {
     if (!user) return;
@@ -41,6 +60,10 @@ export default function RiderDeliveries() {
   const refresh = useCallback(async (isPull = false, sync = true, quiet = false, recoverNeedsAttention = false) => {
     if (!accessToken || !user) return;
     setError(null);
+    windowGuard.current = null;
+    setDeliveryWindow(null);
+    setWindowReceivedAt(null);
+    setWindowExpired(false);
     if (isPull) setRefreshing(true); else if (!quiet) setLoading(true);
     try {
       const repository = await getRiderActionQueue();
@@ -58,11 +81,20 @@ export default function RiderDeliveries() {
           return;
         }
       }
-      const nextStops = await listTodayDeliveries(accessToken);
+      const snapshot = await getTodayDeliveriesSnapshot(accessToken);
+      const nextStops = snapshot.stops;
       await repository.reconcile(user.id, nextStops, { requeueConflictedStops: false });
       setStops(nextStops);
+      const receivedAt = performance.now();
+      windowGuard.current = { window: snapshot.deliveryWindow, receivedAt };
+      setDeliveryWindow(snapshot.deliveryWindow);
+      setWindowReceivedAt(receivedAt);
+      setWindowExpired(false);
       setFeedback(null);
     } catch (cause) {
+      windowGuard.current = null;
+      setDeliveryWindow(null);
+      setWindowReceivedAt(null);
       if (isUnauthorizedError(cause)) signOut();
       setError(cause instanceof Error ? cause.message : 'Could not load today’s deliveries.');
     } finally {
@@ -72,12 +104,31 @@ export default function RiderDeliveries() {
     }
   }, [accessToken, loadQueue, signOut, user]);
 
+  useEffect(() => {
+    if (windowReceivedAt === null || deliveryWindow === null) return;
+    const remaining = Math.max(0, deliveryWindowFreshnessMs(deliveryWindow) - (performance.now() - windowReceivedAt));
+    const timeout = setTimeout(() => {
+      windowGuard.current = null;
+      setWindowExpired(true);
+    }, remaining);
+    return () => clearTimeout(timeout);
+  }, [deliveryWindow, windowReceivedAt]);
+
   useEffect(() => { void refresh(); }, [refresh]);
 
   const queuedByOrder = useMemo(() => new Map(queue.map((item) => [item.orderId, item])), [queue]);
 
   async function createAction(stop: DeliveryStopContract, outcome: 'delivered' | 'not_delivered', reason?: RiderNotDeliveredReason) {
     if (!user || !accessToken || busyOrderId) return;
+    if (!isFreshOpenWindow(windowGuard.current)) {
+      setError(windowGuard.current?.window.state === 'not_open'
+        ? 'Delivery actions open at 5:00 AM.'
+        : windowGuard.current?.window.state === 'closed'
+          ? 'The delivery window is closed. Refresh deliveries to see the backend-recorded status.'
+          : 'The delivery window could not be verified. Refresh deliveries before recording an action.');
+      return;
+    }
+    if (stop.deliveryStatus !== 'open') return;
     setBusyOrderId(stop.orderId);
     setError(null);
     setFeedback(null);
@@ -92,8 +143,15 @@ export default function RiderDeliveries() {
         request = { idempotencyKey, outcome: 'not_delivered', reason };
       }
 
+      if (!isFreshOpenWindow(windowGuard.current)) {
+        throw new Error('The delivery window could not be verified as open. Refresh deliveries before recording an action.');
+      }
+
       // The action only appears as queued after the immutable payload is durably written.
       const repository = await getRiderActionQueue();
+      if (!isFreshOpenWindow(windowGuard.current)) {
+        throw new Error('The delivery window could not be verified as open. Refresh deliveries before queuing an action.');
+      }
       await repository.enqueue(user.id, stop.orderId, request);
       await loadQueue();
       setFeedback('Action saved on this device. Syncing with the server…');
@@ -139,6 +197,9 @@ export default function RiderDeliveries() {
     <AppScreen scroll={false}>
       <Text variant="title">Today’s deliveries</Text>
       <Text style={{ color: theme.textSecondary }}>Stops stay in the order returned by the backend.</Text>
+      {deliveryWindow?.state === 'not_open' ? <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}><Text>Delivery actions open at 5:00 AM.</Text></View> : null}
+      {deliveryWindow?.state === 'closed' ? <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}><Text style={{ color: theme.danger }}>Delivery window closed. Remaining open deliveries are marked not delivered.</Text></View> : null}
+      {!loading && (!deliveryWindow || windowExpired) ? <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}><Text style={{ color: theme.textSecondary }}>The delivery window could not be verified. Refresh deliveries before recording an action.</Text></View> : null}
       {loading ? <View style={styles.center}><ActivityIndicator /><Text>Loading deliveries…</Text></View> : null}
       {!loading && error ? <View style={[styles.card, { borderColor: theme.border }]}><Text style={{ color: theme.danger }}>{error}</Text><ActionButton title="Try again" onPress={() => void refresh()} /></View> : null}
       {!loading ? <ScrollView refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh(true)} />} contentContainerStyle={styles.list}>
@@ -161,7 +222,8 @@ export default function RiderDeliveries() {
         {stops.map((stop) => {
           const queued = queuedByOrder.get(stop.orderId);
           const isBusy = busyOrderId === stop.orderId;
-          const canAct = !queued && (stop.deliveryStatus === 'open' || (stop.deliveryStatus === 'not_delivered' && stop.notDeliveredReason === 'missed delivery window'));
+          const canAct = !queued && !loading && !refreshing && !windowExpired
+            && isFreshOpenWindow(windowGuard.current) && stop.deliveryStatus === 'open';
           const mapsUrl = getStopMapsUrl(stop.customer.address);
           return <View key={stop.orderId} style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
             <View style={styles.titleRow}>

@@ -69,6 +69,22 @@ export interface RiderDeliveryActionResultContract {
   replayed: boolean;
 }
 
+export type RiderDeliveryWindowState = "not_open" | "open" | "closed";
+
+export interface RiderDeliveryWindowContract {
+  state: RiderDeliveryWindowState;
+  deliveryDate: string;
+  timezone: string;
+  opensAt: string;
+  closesAt: string;
+  issuedAt: string;
+}
+
+export interface RiderTodayDeliveriesContract {
+  stops: DeliveryStopContract[];
+  deliveryWindow: RiderDeliveryWindowContract;
+}
+
 export interface DeliveryStopContract {
   orderId: string;
   userId: string;

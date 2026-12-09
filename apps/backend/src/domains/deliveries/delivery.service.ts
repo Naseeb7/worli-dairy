@@ -104,7 +104,7 @@ function stopDto(order: any, customer: any): DeliveryStopContract {
 async function lockoutForOrder(order: any) {
   const run = await OrderGenerationRun.findById(order.generationRunId).select("settingsSnapshot").lean();
   const settings = run?.settingsSnapshot ?? DEFAULT_APP_SETTINGS;
-  return instantAtBusinessTime(order.deliveryDate, settings.riderLockout, settings.timezone);
+  return instantAtBusinessTime(order.deliveryDate, "07:00", settings.timezone);
 }
 
 async function deliveryWindowForOrder(order: any) {
@@ -112,8 +112,34 @@ async function deliveryWindowForOrder(order: any) {
   const settings = run?.settingsSnapshot ?? DEFAULT_APP_SETTINGS;
   return {
     opensAt: instantAtBusinessTime(order.deliveryDate, "05:00", settings.timezone),
-    closesAt: instantAtBusinessTime(order.deliveryDate, settings.riderLockout, settings.timezone),
+    closesAt: instantAtBusinessTime(order.deliveryDate, "07:00", settings.timezone),
   };
+}
+
+export async function getTodayRiderDeliveryWindow(riderId: string, now = new Date()) {
+  const settings = await getActiveBusinessSettings(now);
+  const assignedOrder = await Order.findOne({
+    deliveryDate: settings.lastBusinessDate,
+    assignedRiderId: riderId,
+    status: "scheduled",
+  }).select("generationRunId").lean();
+  const run = assignedOrder?.generationRunId
+    ? await OrderGenerationRun.findById(assignedOrder.generationRunId).select("settingsSnapshot").lean()
+    : null;
+  const timezone = run?.settingsSnapshot?.timezone ?? settings.timezone;
+  const opensAt = instantAtBusinessTime(settings.lastBusinessDate, "05:00", timezone);
+  const closesAt = instantAtBusinessTime(settings.lastBusinessDate, "07:00", timezone);
+  const state = now.getTime() < opensAt.getTime()
+    ? "not_open"
+    : now.getTime() < closesAt.getTime() ? "open" : "closed";
+  return {
+    state,
+    deliveryDate: settings.lastBusinessDate,
+    timezone,
+    opensAt: opensAt.toISOString(),
+    closesAt: closesAt.toISOString(),
+    issuedAt: now.toISOString(),
+  } as const;
 }
 
 function conflict(message: string): AppError {

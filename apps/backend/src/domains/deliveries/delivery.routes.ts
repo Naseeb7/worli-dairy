@@ -12,6 +12,7 @@ import {
   listPendingDeliveryReviews,
   listDeliveryActionHistory,
   listTodayDeliveryStops,
+  getTodayRiderDeliveryWindow,
   getTodayRiderLoadSummary,
   processDeliveryLockout,
   reviewPendingDeliveryAction,
@@ -70,7 +71,13 @@ consumerRouter.get("/calendar", authenticate, authorizeRole("consumer"), validat
 
 riderRouter.use(authenticate, authorizeRole("rider"));
 riderRouter.get("/today", async (req, res) => {
-  sendSuccess(res, { stops: await listTodayDeliveryStops(req.user!.id) });
+  const now = new Date();
+  const deliveryWindow = await getTodayRiderDeliveryWindow(req.user!.id, now);
+  if (deliveryWindow.state === "closed") await processDeliveryLockout(now);
+  sendSuccess(res, {
+    stops: await listTodayDeliveryStops(req.user!.id, now),
+    deliveryWindow,
+  });
 });
 riderRouter.get("/today/load", async (req, res) => {
   sendSuccess(res, { products: await getTodayRiderLoadSummary(req.user!.id) });

@@ -13,6 +13,7 @@ jest.mock("../src/domains/auth/auth.service", () => ({
 }));
 jest.mock("../src/domains/deliveries/delivery.service", () => ({
   listTodayDeliveryStops: jest.fn(async () => [{ orderId: "order-1", deliveryStatus: "open" }]),
+  getTodayRiderDeliveryWindow: jest.fn(async () => ({ state: "open", deliveryDate: "2026-12-09", timezone: "Asia/Kolkata", opensAt: "2026-12-08T23:30:00.000Z", closesAt: "2026-12-09T01:30:00.000Z", issuedAt: "2026-12-09T00:00:00.000Z" })),
   getTodayRiderLoadSummary: jest.fn(async () => [{ productId: "milk-1", productName: "Milk", productUnit: "L", quantity: 3 }]),
   listDeliveryActionHistory: jest.fn(async () => [{ id: "action-1", orderId: "order-1", outcome: "not_delivered" }]),
   submitRiderDeliveryAction: jest.fn(async (_riderId: string, _orderId: string, input: any) => ({
