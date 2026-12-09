@@ -16,6 +16,9 @@ import { BusinessCutoffEvent, Settings, SettingsRevision } from "../src/domains/
 import { Wallet, WalletTransaction } from "../src/domains/wallet/wallet.model";
 import { listConsumerDeliveryCalendar } from "../src/domains/deliveries/consumer-calendar.service";
 import { updateConsumerDeliveryInstructions } from "../src/domains/users/user.service";
+import { CustomerStreak } from "../src/domains/rewards/customer-streak.model";
+import { RewardAward } from "../src/domains/rewards/reward-award.model";
+import { RewardConfiguration } from "../src/domains/rewards/reward-configuration.model";
 
 const runIntegration = process.env.RUN_DELIVERY_INTEGRATION_TESTS === "true";
 const integrationDescribe = runIntegration ? describe : describe.skip;
@@ -31,6 +34,7 @@ integrationDescribe("delivery lifecycle integration", () => {
     await Promise.all([
       User.init(), Order.init(), AddOn.init(), OrderGenerationRun.init(), OrderGenerationItem.init(), DeliveryAction.init(), Wallet.init(), WalletTransaction.init(),
       Settings.init(), SettingsRevision.init(), BusinessCutoffEvent.init(),
+      CustomerStreak.init(), RewardAward.init(), RewardConfiguration.init(),
     ]);
   }, 30_000);
 
@@ -39,6 +43,7 @@ integrationDescribe("delivery lifecycle integration", () => {
       DeliveryAction.deleteMany({}), Order.deleteMany({}), AddOn.deleteMany({}), OrderGenerationItem.deleteMany({}), OrderGenerationRun.deleteMany({}),
       WalletTransaction.deleteMany({}), Wallet.deleteMany({}), User.deleteMany({}),
       BusinessCutoffEvent.deleteMany({}), SettingsRevision.deleteMany({}), Settings.deleteMany({}),
+      CustomerStreak.deleteMany({}), RewardAward.deleteMany({}), RewardConfiguration.deleteMany({}),
     ]);
     const [consumerDoc, riderDoc, adminDoc] = await User.create([
       { name: "Delivery Consumer", phone: `9${Date.now()}001`, address: "12 Dairy Lane, Mumbai", deliveryInstructions: "Leave at the blue gate", role: "consumer" },
@@ -159,7 +164,34 @@ integrationDescribe("delivery lifecycle integration", () => {
       amountPaise: 1500,
       balanceDeltaPaise: -1500,
       balanceAfterPaise: 3500,
+      subtotalAmountPaise: 2500,
+      discountAmountPaise: 1000,
+      orderId: order._id,
+      offerRedemptionId: order.offerRedemptionId,
     });
+  });
+
+  it("awards a configured milestone with the delivery in one idempotent transaction", async () => {
+    await RewardConfiguration.create({ _id: "default", revision: 1, milestones: [
+      { deliveryCount: 7, rewardType: "wallet_credit", valuePaise: 700, enabled: true },
+      { deliveryCount: 30, rewardType: "wallet_credit", enabled: false },
+      { deliveryCount: 90, rewardType: "wallet_credit", enabled: false },
+    ] });
+    for (let day = 1; day <= 6; day += 1) {
+      const deliveryDate = `2026-12-${String(day).padStart(2, "0")}`;
+      const pastOrder = await createOrder(10_000, consumer, {}, deliveryDate);
+      await Order.updateOne({ _id: pastOrder._id }, { $set: { deliveryStatus: "delivered", deliveredAt: new Date(`${deliveryDate}T01:00:00.000Z`) } });
+    }
+    const order = await createOrder();
+    const receivedAt = new Date("2026-12-09T01:29:00.000Z");
+    await Promise.all([
+      submitRiderDeliveryAction(String(rider), String(order._id), deliveredInput("reward-milestone"), receivedAt),
+      submitRiderDeliveryAction(String(rider), String(order._id), deliveredInput("reward-milestone"), receivedAt),
+    ]);
+
+    expect(await RewardAward.countDocuments({ userId: consumer, milestoneDays: 7 })).toBe(1);
+    expect(await WalletTransaction.countDocuments({ userId: consumer, type: "reward_credit" })).toBe(1);
+    expect((await WalletTransaction.findOne({ userId: consumer, type: "reward_credit" }).lean())?.amountPaise).toBe(700);
   });
 
   it("completes and audits a zero-pay delivery without creating a zero-value ledger entry", async () => {

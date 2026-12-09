@@ -41,6 +41,9 @@ export async function listConsumerDeliveryCalendar(
           quantity: item.productQuantity * item.subscriptionQuantity, unit: item.productUnit,
         })),
         totalAmountPaise: order.totalAmountPaise,
+        subtotalAmountPaise: order.subtotalAmountPaise ?? order.totalAmountPaise,
+        discountAmountPaise: order.discountAmountPaise ?? 0,
+        ...(order.offerRedemptionId ? { offerRedemptionId: String(order.offerRedemptionId) } : {}),
       });
     } else if (order.deliveryStatus === "not_delivered") {
       entries.push({
@@ -51,6 +54,9 @@ export async function listConsumerDeliveryCalendar(
           quantity: item.productQuantity * item.subscriptionQuantity, unit: item.productUnit,
         })),
         totalAmountPaise: order.totalAmountPaise,
+        subtotalAmountPaise: order.subtotalAmountPaise ?? order.totalAmountPaise,
+        discountAmountPaise: order.discountAmountPaise ?? 0,
+        ...(order.offerRedemptionId ? { offerRedemptionId: String(order.offerRedemptionId) } : {}),
       });
     }
   }

@@ -3,7 +3,7 @@ import jwt from "jsonwebtoken";
 import { createApp } from "../src/app";
 import { env } from "../src/config/env";
 import { User } from "../src/domains/users/user.model";
-import { createOffer, getCustomerOfferUsage, getOffer, getOfferUsageReport, listOffers, updateOffer } from "../src/domains/offers/offer.service";
+import { createOffer, getCustomerOfferUsage, getOffer, getOfferUsageReport, listEligibleConsumerOffers, listOffers, updateOffer } from "../src/domains/offers/offer.service";
 
 jest.mock("../src/domains/users/user.model", () => ({ User: { findById: jest.fn() } }));
 jest.mock("../src/domains/offers/offer.service", () => ({
@@ -12,6 +12,7 @@ jest.mock("../src/domains/offers/offer.service", () => ({
   getOffer: jest.fn(),
   getOfferUsageReport: jest.fn(),
   listOffers: jest.fn(),
+  listEligibleConsumerOffers: jest.fn(),
   updateOffer: jest.fn(),
   offerInput: jest.requireActual("../src/domains/offers/offer.service").offerInput,
   offerListQuery: jest.requireActual("../src/domains/offers/offer.service").offerListQuery,
@@ -135,5 +136,32 @@ describe("Admin Offer API", () => {
     const customerReport = await request(app).get(`/api/v1/admin/offers/${objectId}/usage/${objectId}`).set(auth);
     expect(customerReport.status).toBe(200);
     expect(customerReport.body.data).toMatchObject({ userId: objectId, redemptionCount: 1, totalDiscountPaise: 250 });
+  });
+});
+
+describe("consumer offer visibility API", () => {
+  it("returns server-calculated savings to Consumers and denies other roles", async () => {
+    (User.findById as jest.Mock).mockReturnValue(userQuery({
+      _id: "consumer-1", name: "Consumer", phone: "9000000001", role: "consumer", isActive: true,
+    }));
+    (listEligibleConsumerOffers as jest.Mock).mockResolvedValue([{
+      id: objectId, type: "order_discount", estimatedSavingsPaise: 100, selectedForTransaction: true,
+    }]);
+    const response = await request(app).get("/api/v1/offers/eligible?transactionType=recharge&transactionAmountPaise=1000")
+      .set("Authorization", tokenFor("consumer-1"));
+    expect(response.status).toBe(200);
+    expect(response.body.data.offers).toEqual([expect.objectContaining({ estimatedSavingsPaise: 100, selectedForTransaction: true })]);
+    expect(listEligibleConsumerOffers).toHaveBeenCalledWith("consumer-1", "recharge", 1000);
+
+    const invalid = await request(app).get("/api/v1/offers/eligible?transactionType=recharge&transactionAmountPaise=-1")
+      .set("Authorization", tokenFor("consumer-1"));
+    expect(invalid.status).toBe(400);
+
+    (User.findById as jest.Mock).mockReturnValue(userQuery({
+      _id: "rider-1", name: "Rider", phone: "9000000002", role: "rider", isActive: true,
+    }));
+    const forbidden = await request(app).get("/api/v1/offers/eligible?transactionType=recharge&transactionAmountPaise=1000")
+      .set("Authorization", tokenFor("rider-1"));
+    expect(forbidden.status).toBe(403);
   });
 });

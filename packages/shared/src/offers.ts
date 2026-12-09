@@ -41,3 +41,17 @@ export interface OfferUsageReportContract {
   totalRechargeBonusPaise: number;
   customers: OfferCustomerUsageReportContract[];
 }
+
+export interface ConsumerOfferContract {
+  id: string;
+  name: string;
+  description?: string;
+  type: OfferType;
+  valueType: OfferValueType;
+  value: number;
+  eligibilityAudience: OfferEligibilityAudience;
+  startsAt: string;
+  endsAt: string;
+  estimatedSavingsPaise: number;
+  selectedForTransaction: boolean;
+}

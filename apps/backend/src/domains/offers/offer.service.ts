@@ -7,6 +7,7 @@ import {
   OFFER_TYPES,
   OFFER_VALUE_TYPES,
   type AdminOfferContract,
+  type ConsumerOfferContract,
   type OfferUsageReportContract,
 } from "@worli-dairy/shared";
 import { AppError } from "../../middleware/error-handler";
@@ -164,6 +165,80 @@ export async function listOffers(filters: z.infer<typeof offerListQuery>, now = 
     ...(filters.type ? { type: filters.type } : {}),
   }).sort({ updatedAt: -1, _id: -1 }).lean();
   return offers.map((offer) => offerDto(offer, now));
+}
+
+export async function listEligibleConsumerOffers(
+  userId: string,
+  transactionType: "order" | "recharge",
+  requestedAmountPaise?: number,
+  now = new Date(),
+): Promise<ConsumerOfferContract[]> {
+  let transactionAmountPaise = requestedAmountPaise;
+  if (transactionType === "order") {
+    const order = await Order.findOne({ userId, status: "scheduled", deliveryStatus: "open" }).sort({ deliveryDate: 1 }).lean();
+    if (!order) return [];
+    transactionAmountPaise = order.subtotalAmountPaise ?? order.totalAmountPaise;
+    if (order.offerRedemptionId) {
+      const redemption = await OfferRedemption.findById(order.offerRedemptionId).lean();
+      if (redemption) {
+        return [{
+          id: String(redemption.offerId), name: redemption.snapshot.name,
+          type: "order_discount", valueType: redemption.snapshot.valueType, value: redemption.snapshot.value,
+          eligibilityAudience: redemption.snapshot.eligibilityAudience,
+          startsAt: redemption.snapshot.startsAt.toISOString(), endsAt: redemption.snapshot.endsAt.toISOString(),
+          estimatedSavingsPaise: redemption.snapshot.appliedAmountPaise, selectedForTransaction: true,
+        }];
+      }
+    }
+  }
+  if (typeof transactionAmountPaise !== "number" || !Number.isSafeInteger(transactionAmountPaise) || transactionAmountPaise <= 0) {
+    throw new AppError(400, API_ERROR_CODES.VALIDATION_ERROR, "Transaction amount must be a positive safe integer");
+  }
+  const userObjectId = new mongoose.Types.ObjectId(userId);
+  const offers = await Offer.find({
+    type: transactionType === "order" ? "order_discount" : "recharge_bonus",
+    status: { $in: ["scheduled", "active"] },
+    startsAt: { $lte: now },
+    endsAt: { $gt: now },
+  }).sort({ _id: 1 }).lean();
+
+  const eligible: Array<{ dto: ConsumerOfferContract; id: string }> = [];
+  for (const offer of offers) {
+    if (offer.eligibilityAudience === "new_subscriber") {
+      const [hasSubscription, hasOrder, priorRedemption] = await Promise.all([
+        Subscription.exists({ userId: userObjectId }),
+        Order.exists({ userId: userObjectId }),
+        OfferRedemption.exists({ userId: userObjectId, eligibilityKey: "new_subscriber" }),
+      ]);
+      if (!hasSubscription || hasOrder || priorRedemption) continue;
+    }
+    const usage = await OfferCustomerUsage.findOne({ offerId: offer._id, userId: userObjectId }).lean();
+    if ((usage?.usageCount ?? 0) >= offer.perCustomerUsageLimit) continue;
+    const savings = transactionType === "order"
+      ? calculateAppliedOfferAmountPaise(offer, transactionAmountPaise)
+      : calculateRechargeBonusPaise(offer, transactionAmountPaise);
+    if (savings <= 0) continue;
+    eligible.push({
+      id: String(offer._id),
+      dto: {
+        id: String(offer._id),
+        name: offer.name,
+        ...(offer.description !== undefined ? { description: offer.description } : {}),
+        type: offer.type,
+        valueType: offer.valueType,
+        value: offer.value,
+        eligibilityAudience: offer.eligibilityAudience,
+        startsAt: offer.startsAt.toISOString(),
+        endsAt: offer.endsAt.toISOString(),
+        estimatedSavingsPaise: savings,
+        selectedForTransaction: false,
+      },
+    });
+  }
+  eligible.sort((left, right) => right.dto.estimatedSavingsPaise - left.dto.estimatedSavingsPaise
+    || left.id.localeCompare(right.id));
+  if (eligible[0]) eligible[0].dto.selectedForTransaction = true;
+  return eligible.map(({ dto }) => dto);
 }
 
 export async function getOffer(id: string, now = new Date()): Promise<AdminOfferContract> {

@@ -109,6 +109,9 @@ export interface ConsumerCalendarEntry {
   reason?: string;
   items?: Array<{ productId: string; productName: string; quantity: number; unit: string }>;
   totalAmountPaise?: number;
+  subtotalAmountPaise?: number;
+  discountAmountPaise?: number;
+  offerRedemptionId?: string;
 }
 
 export interface ConsumerAddOnContract {
@@ -175,7 +178,7 @@ export interface WalletContract {
 }
 
 export const WALLET_TRANSACTION_TYPES = [
-  "admin_credit", "admin_debit", "delivery_debit", "recharge_principal_credit", "recharge_bonus_credit",
+  "admin_credit", "admin_debit", "delivery_debit", "recharge_principal_credit", "recharge_bonus_credit", "reward_credit",
 ] as const;
 export type WalletTransactionType = (typeof WALLET_TRANSACTION_TYPES)[number];
 
@@ -184,6 +187,10 @@ export interface WalletTransactionContract {
   userId: string;
   walletId: string;
   rechargeId?: string;
+  orderId?: string;
+  offerRedemptionId?: string;
+  subtotalAmountPaise?: number;
+  discountAmountPaise?: number;
   type: WalletTransactionType;
   amountPaise: number;
   balanceDeltaPaise: number;

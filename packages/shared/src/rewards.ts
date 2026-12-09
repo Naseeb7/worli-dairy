@@ -7,3 +7,23 @@ export interface RewardMilestoneConfiguration {
   valuePaise?: number;
   enabled: boolean;
 }
+
+export interface ConsumerRewardSummaryContract {
+  currentStreak: number;
+  lastSuccessfulDeliveryDate?: string;
+  lastProcessedScheduledDeliveryDate?: string;
+  nextMilestoneDays?: number;
+  progressToNextMilestone?: number;
+  awardedRewards: Array<{
+    milestoneDays: number;
+    deliveryDate: string;
+    rewardType: RewardType;
+    rewardValuePaise: number;
+    awardedAt: string;
+  }>;
+}
+
+export interface AdminRewardConfigurationContract {
+  revision: number;
+  milestones: RewardMilestoneConfiguration[];
+}

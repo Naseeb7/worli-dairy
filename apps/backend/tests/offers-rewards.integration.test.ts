@@ -9,7 +9,11 @@ import { OfferCustomerUsage } from "../src/domains/offers/offer-customer-usage.m
 import { OfferRedemption } from "../src/domains/offers/offer-redemption.model";
 import { CustomerStreak } from "../src/domains/rewards/customer-streak.model";
 import { RewardAward } from "../src/domains/rewards/reward-award.model";
-import { getCustomerOfferUsage, getOfferUsageReport, recordOfferRedemption, updateOffer } from "../src/domains/offers/offer.service";
+import { RewardConfiguration } from "../src/domains/rewards/reward-configuration.model";
+import { OrderGenerationItem, OrderGenerationRun } from "../src/domains/orders/order-generation.model";
+import { Wallet, WalletTransaction } from "../src/domains/wallet/wallet.model";
+import { getCustomerOfferUsage, getOfferUsageReport, listEligibleConsumerOffers, recordOfferRedemption, updateOffer } from "../src/domains/offers/offer.service";
+import { getConsumerRewardSummary, reconcileCustomerStreak } from "../src/domains/rewards/reward.service";
 
 const runIntegration = process.env.RUN_OFFERS_REWARDS_INTEGRATION_TESTS === "true";
 const integrationDescribe = runIntegration ? describe : describe.skip;
@@ -18,7 +22,10 @@ integrationDescribe("Offers and rewards index integration", () => {
   let consumerSequence = 0;
 
   beforeAll(async () => {
-    await mongoose.connect(env.MONGODB_URI, { dbName: `worli_offers_rewards_${randomUUID().slice(0, 8)}` });
+    await mongoose.connect(env.MONGODB_URI, {
+      dbName: `worli_offers_rewards_${randomUUID().slice(0, 8)}`,
+      serverSelectionTimeoutMS: 10_000,
+    });
     await Promise.all([
       User.init(),
       Subscription.init(),
@@ -28,16 +35,27 @@ integrationDescribe("Offers and rewards index integration", () => {
       OfferCustomerUsage.init(),
       CustomerStreak.init(),
       RewardAward.init(),
+      RewardConfiguration.init(),
+      OrderGenerationRun.init(),
+      OrderGenerationItem.init(),
+      Wallet.init(),
+      WalletTransaction.init(),
     ]);
-  });
+  }, 30_000);
 
   afterEach(async () => {
+    if (mongoose.connection.readyState !== 1) return;
     await Promise.all([
       Offer.deleteMany({}),
       OfferRedemption.deleteMany({}),
       OfferCustomerUsage.deleteMany({}),
       CustomerStreak.deleteMany({}),
       RewardAward.deleteMany({}),
+      RewardConfiguration.deleteMany({}),
+      WalletTransaction.deleteMany({}),
+      Wallet.deleteMany({}),
+      OrderGenerationItem.deleteMany({}),
+      OrderGenerationRun.deleteMany({}),
       Order.deleteMany({}),
       Subscription.deleteMany({}),
       User.deleteMany({}),
@@ -47,8 +65,8 @@ integrationDescribe("Offers and rewards index integration", () => {
   afterAll(async () => {
     if (mongoose.connection.readyState === 1) {
       await mongoose.connection.dropDatabase();
-      await mongoose.disconnect();
     }
+    await mongoose.disconnect();
   });
 
   function redemption(input: {
@@ -112,9 +130,10 @@ integrationDescribe("Offers and rewards index integration", () => {
     const session = await mongoose.startSession();
     try {
       let result: T | undefined;
-      await session.withTransaction(async () => { result = await operation(session); });
-      if (result === undefined) throw new Error("Integration transaction did not return a result");
-      return result;
+      let completed = false;
+      await session.withTransaction(async () => { result = await operation(session); completed = true; });
+      if (!completed) throw new Error("Integration transaction did not complete");
+      return result as T;
     } finally {
       await session.endSession();
     }
@@ -435,5 +454,126 @@ integrationDescribe("Offers and rewards index integration", () => {
       redemptionCount: 2,
       totalDiscountPaise: 1000,
     });
+  });
+
+  it("lists only eligible consumer offers and chooses the greatest savings with an ID tie-break", async () => {
+    const consumer = await createConsumer();
+    await Subscription.create({ userId: consumer._id, productId: new mongoose.Types.ObjectId(), quantity: 1, frequency: "daily", startDate: "2026-01-01", status: "active" });
+    const start = new Date(Date.now() - 60_000);
+    const end = new Date(Date.now() + 60 * 60_000);
+    const lowId = new mongoose.Types.ObjectId("100000000000000000000001");
+    const highId = new mongoose.Types.ObjectId("100000000000000000000002");
+    await Offer.create([
+      { _id: highId, name: "Tie later", type: "recharge_bonus", status: "active", valueType: "fixed_paise", value: 250, eligibilityAudience: "all_customers", startsAt: start, endsAt: end, perCustomerUsageLimit: 1, createdBy: new mongoose.Types.ObjectId(), updatedBy: new mongoose.Types.ObjectId() },
+      { _id: lowId, name: "Tie first", type: "recharge_bonus", status: "scheduled", valueType: "fixed_paise", value: 250, eligibilityAudience: "all_customers", startsAt: start, endsAt: end, perCustomerUsageLimit: 1, createdBy: new mongoose.Types.ObjectId(), updatedBy: new mongoose.Types.ObjectId() },
+      { name: "Already used", type: "recharge_bonus", status: "active", valueType: "fixed_paise", value: 500, eligibilityAudience: "all_customers", startsAt: start, endsAt: end, perCustomerUsageLimit: 1, createdBy: new mongoose.Types.ObjectId(), updatedBy: new mongoose.Types.ObjectId() },
+    ]);
+    const used = await Offer.findOne({ name: "Already used" }).lean();
+    await OfferCustomerUsage.create({ offerId: used!._id, userId: consumer._id, usageCount: 1 });
+    const offers = await listEligibleConsumerOffers(String(consumer._id), "recharge", 1000);
+    expect(offers).toHaveLength(2);
+    expect(offers[0]).toMatchObject({ id: String(lowId), estimatedSavingsPaise: 250, selectedForTransaction: true });
+    expect(offers[1]).toMatchObject({ id: String(highId), selectedForTransaction: false });
+  });
+
+  it("rebuilds streaks from outcomes, preserving vacation dates and breaking on Not Delivered", async () => {
+    const consumer = await createConsumer();
+    await Subscription.create({
+      userId: consumer._id, productId: new mongoose.Types.ObjectId(), quantity: 1,
+      frequency: "daily", startDate: "2026-06-01", status: "active",
+      pauseRanges: [{ startDate: "2026-06-04", endDate: "2026-06-04" }],
+    });
+    const dates = ["2026-06-01", "2026-06-02", "2026-06-03", "2026-06-04", "2026-06-05", "2026-06-06", "2026-06-07"];
+    for (const [index, deliveryDate] of dates.entries()) {
+      const run = await OrderGenerationRun.create({ businessDate: deliveryDate, cutoffAt: new Date(`${deliveryDate}T14:30:00.000Z`), status: "completed" });
+      if (index === 3 || index === 5) {
+        await OrderGenerationItem.create({ runId: run._id, userId: consumer._id, status: "completed", snapshotReady: true,
+          subscriptionResults: [{ subscriptionId: new mongoose.Types.ObjectId(), productId: new mongoose.Types.ObjectId(), outcome: "skipped", reason: index === 3 ? "paused" : "skipped_date" }] });
+        continue;
+      }
+      const order = await Order.create({
+        userId: consumer._id, deliveryDate, generationRunId: run._id,
+        items: [{ subscriptionId: new mongoose.Types.ObjectId(), productId: new mongoose.Types.ObjectId(), productName: "Milk", productQuantity: 1, productUnit: "L", subscriptionQuantity: 1, unitPricePaise: 100, lineTotalPaise: 100 }],
+        subtotalAmountPaise: 100, discountAmountPaise: 0, totalAmountPaise: 100,
+        deliveryStatus: index === 2 ? "not_delivered" : "delivered", deliveredAt: new Date(`${deliveryDate}T01:00:00.000Z`),
+      });
+      await OrderGenerationItem.create({ runId: run._id, userId: consumer._id, status: "completed", snapshotReady: true, orderId: order._id,
+        subscriptionResults: [{ subscriptionId: new mongoose.Types.ObjectId(), productId: new mongoose.Types.ObjectId(), outcome: "included" }] });
+    }
+    await inTransaction((session) => reconcileCustomerStreak(consumer._id, session));
+    await expect(getConsumerRewardSummary(String(consumer._id))).resolves.toMatchObject({
+      currentStreak: 2,
+      lastSuccessfulDeliveryDate: "2026-06-07",
+      lastProcessedScheduledDeliveryDate: "2026-06-07",
+    });
+  });
+
+  it("does not process pending review dates until review finalizes them", async () => {
+    const consumer = await createConsumer();
+    const deliveryDate = "2026-06-10";
+    const run = await OrderGenerationRun.create({ businessDate: deliveryDate, cutoffAt: new Date(`${deliveryDate}T14:30:00.000Z`), status: "completed" });
+    const order = await Order.create({
+      userId: consumer._id, deliveryDate, generationRunId: run._id,
+      items: [{ subscriptionId: new mongoose.Types.ObjectId(), productId: new mongoose.Types.ObjectId(), productName: "Milk", productQuantity: 1, productUnit: "L", subscriptionQuantity: 1, unitPricePaise: 100, lineTotalPaise: 100 }],
+      subtotalAmountPaise: 100, discountAmountPaise: 0, totalAmountPaise: 100, deliveryStatus: "pending_review",
+    });
+    await OrderGenerationItem.create({ runId: run._id, userId: consumer._id, status: "completed", snapshotReady: true, orderId: order._id,
+      subscriptionResults: [{ subscriptionId: new mongoose.Types.ObjectId(), productId: new mongoose.Types.ObjectId(), outcome: "included" }] });
+    await inTransaction((session) => reconcileCustomerStreak(consumer._id, session));
+    await expect(getConsumerRewardSummary(String(consumer._id))).resolves.toMatchObject({ currentStreak: 0 });
+    expect((await CustomerStreak.findOne({ userId: consumer._id }).lean())?.lastProcessedScheduledDeliveryDate).toBeUndefined();
+  });
+
+  it("awards each configured milestone once under concurrent reconciliation", async () => {
+    const consumer = await createConsumer();
+    await RewardConfiguration.create({ _id: "default", revision: 1, milestones: [
+      { deliveryCount: 7, rewardType: "wallet_credit", valuePaise: 700, enabled: true },
+      { deliveryCount: 30, rewardType: "wallet_credit", enabled: false },
+      { deliveryCount: 90, rewardType: "wallet_credit", enabled: false },
+    ] });
+    for (let day = 1; day <= 7; day += 1) {
+      const deliveryDate = `2026-07-${String(day).padStart(2, "0")}`;
+      const run = await OrderGenerationRun.create({ businessDate: deliveryDate, cutoffAt: new Date(`${deliveryDate}T14:30:00.000Z`), status: "completed" });
+      const order = await Order.create({
+        userId: consumer._id, deliveryDate, generationRunId: run._id,
+        items: [{ subscriptionId: new mongoose.Types.ObjectId(), productId: new mongoose.Types.ObjectId(), productName: "Milk", productQuantity: 1, productUnit: "L", subscriptionQuantity: 1, unitPricePaise: 100, lineTotalPaise: 100 }],
+        subtotalAmountPaise: 100, discountAmountPaise: 0, totalAmountPaise: 100, deliveryStatus: "delivered", deliveredAt: new Date(`${deliveryDate}T01:00:00.000Z`),
+      });
+      await OrderGenerationItem.create({ runId: run._id, userId: consumer._id, status: "completed", snapshotReady: true, orderId: order._id,
+        subscriptionResults: [{ subscriptionId: new mongoose.Types.ObjectId(), productId: new mongoose.Types.ObjectId(), outcome: "included" }] });
+    }
+    const attempts = await Promise.allSettled([
+      inTransaction((session) => reconcileCustomerStreak(consumer._id, session)),
+      inTransaction((session) => reconcileCustomerStreak(consumer._id, session)),
+    ]);
+    expect(attempts.some((attempt) => attempt.status === "fulfilled")).toBe(true);
+    expect(await RewardAward.countDocuments({ userId: consumer._id, milestoneDays: 7 })).toBe(1);
+    expect(await WalletTransaction.countDocuments({ userId: consumer._id, type: "reward_credit" })).toBe(1);
+    expect((await Wallet.findOne({ userId: consumer._id }).lean())?.balancePaise).toBe(700);
+  });
+
+  it("rolls back the reward wallet credit when the award record write fails", async () => {
+    const consumer = await createConsumer();
+    await RewardConfiguration.create({ _id: "default", revision: 1, milestones: [
+      { deliveryCount: 1, rewardType: "wallet_credit", valuePaise: 500, enabled: true },
+    ] });
+    const deliveryDate = "2026-10-01";
+    const run = await OrderGenerationRun.create({ businessDate: deliveryDate, cutoffAt: new Date(`${deliveryDate}T14:30:00.000Z`), status: "completed" });
+    await Order.create({
+      userId: consumer._id, deliveryDate, generationRunId: run._id,
+      items: [{ subscriptionId: new mongoose.Types.ObjectId(), productId: new mongoose.Types.ObjectId(), productName: "Milk", productQuantity: 1, productUnit: "L", subscriptionQuantity: 1, unitPricePaise: 100, lineTotalPaise: 100 }],
+      subtotalAmountPaise: 100, discountAmountPaise: 0, totalAmountPaise: 100, deliveryStatus: "delivered", deliveredAt: new Date(`${deliveryDate}T01:00:00.000Z`),
+    });
+    const createAward = jest.spyOn(RewardAward, "create").mockRejectedValueOnce(new Error("forced reward award persistence failure"));
+    try {
+      await expect(inTransaction((session) => reconcileCustomerStreak(consumer._id, session)))
+        .rejects.toThrow("forced reward award persistence failure");
+    } finally {
+      createAward.mockRestore();
+    }
+    expect(await Wallet.findOne({ userId: consumer._id })).toBeNull();
+    expect(await WalletTransaction.countDocuments({ userId: consumer._id, type: "reward_credit" })).toBe(0);
+    expect(await RewardAward.countDocuments({ userId: consumer._id })).toBe(0);
+    expect(await CustomerStreak.countDocuments({ userId: consumer._id })).toBe(0);
   });
 });

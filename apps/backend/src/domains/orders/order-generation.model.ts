@@ -62,6 +62,7 @@ const generationItemSchema = new mongoose.Schema({
 
 generationItemSchema.index({ runId: 1, userId: 1 }, { unique: true });
 generationItemSchema.index({ runId: 1, status: 1 });
+generationItemSchema.index({ userId: 1, status: 1, runId: 1 });
 
 export type OrderGenerationRunRecord = InferSchemaType<typeof generationRunSchema>;
 export type OrderGenerationItemRecord = InferSchemaType<typeof generationItemSchema>;
