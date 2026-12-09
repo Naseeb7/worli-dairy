@@ -7,18 +7,28 @@ import { User } from "../domains/users/user.model";
 import { RiderRoute } from "../domains/routes/rider-route.model";
 import { RewardConfiguration } from "../domains/rewards/reward-configuration.model";
 import { seedOperationalData } from "./operational-seed";
+import { DEMO_NO_SUBSCRIPTION_PHONE } from "./seed.constants";
 
 type DemoUser = { name: string; phone: string; role: "consumer" | "rider" | "admin"; address?: string; deliveryInstructions?: string };
 type DemoConsumer = DemoUser & { role: "consumer"; address: string; deliveryInstructions: string };
 
+const demoConsumers: DemoConsumer[] = Array.from({ length: 20 }, (_, index) => ({
+  name: `Demo Consumer ${String(index + 1).padStart(2, "0")}`,
+  phone: `900000${String(index + 1).padStart(4, "0")}`,
+  role: "consumer",
+  address: `${10 + index} ${["Indiranagar", "Jayanagar", "Malleshwaram", "Whitefield"][index % 4]}, Bengaluru, Karnataka`,
+  deliveryInstructions: ["Leave at the front door", "Call on arrival", "Hand over at the security desk", "Leave beside the gate"][index % 4],
+}));
+const demoNoSubscriptionConsumer: DemoConsumer = {
+  name: "Demo Consumer 21",
+  phone: DEMO_NO_SUBSCRIPTION_PHONE,
+  role: "consumer",
+  address: "21 Indiranagar, Bengaluru, Karnataka",
+  deliveryInstructions: "Call on arrival",
+};
 const demoUsers: DemoUser[] = [
-  ...Array.from({ length: 21 }, (_, index) => ({
-    name: `Demo Consumer ${String(index + 1).padStart(2, "0")}`,
-    phone: `900000${String(index + 1).padStart(4, "0")}`,
-    role: "consumer" as const,
-    address: `${10 + index} ${["Indiranagar", "Jayanagar", "Malleshwaram", "Whitefield"][index % 4]}, Bengaluru, Karnataka`,
-    deliveryInstructions: ["Leave at the front door", "Call on arrival", "Hand over at the security desk", "Leave beside the gate"][index % 4],
-  })),
+  ...demoConsumers,
+  demoNoSubscriptionConsumer,
   { name: "Demo Rider One", phone: "9110000001", role: "rider" as const },
   { name: "Demo Rider Two", phone: "9110000002", role: "rider" as const },
   { name: "Demo Admin", phone: "9220000001", role: "admin" as const },
@@ -38,8 +48,8 @@ export async function seedCoreData(): Promise<void> {
     { $setOnInsert: { name, role, ...profile, isActive: true, phone: normalizePhone(phone) } },
     { upsert: true },
   )));
-  const demoConsumers = demoUsers.filter((user): user is DemoConsumer => user.role === "consumer");
-  await Promise.all(demoConsumers.flatMap((user) => [
+  const consumersWithProfiles = [...demoConsumers, demoNoSubscriptionConsumer];
+  await Promise.all(consumersWithProfiles.flatMap((user) => [
     User.updateOne(
       { phone: normalizePhone(user.phone), role: "consumer", address: { $exists: false } },
       { $set: { address: user.address ?? "" } },

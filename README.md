@@ -40,11 +40,12 @@ Persisted application settings are separate from environment configuration. Defa
 
 The backend enforces role access on protected endpoints. Consumers manage their own subscriptions, wallet, offers and delivery history; riders read assigned stops and record delivery outcomes; Admins manage products, settings, customers, routes, offers and operational reviews.
 
-The idempotent development seed supplies fictional demo accounts. All use the assignment OTP `123456`:
+The idempotent development seed supplies 20 active subscribed consumers and one active consumer without a subscription. All demo accounts use the assignment OTP `123456`:
 
 - Admin: `9220000001`
 - Riders: `9110000001`, `9110000002`
-- Consumers: `9000000001` through `9000000020`
+- Active Consumer: `9000000001` (subscribed)
+- New Consumer: `9000000021` (no subscription)
 
 Do not use these demo credentials as production accounts. See [backend demo and operations notes](apps/backend/README.md).
 
@@ -72,13 +73,29 @@ These questions summarize decisions supplied for this project; they are not addi
 7. **When is an order charged?** Only after successful delivery, for the full net payable. Not Delivered and zero-pay orders create no debit.
 8. **How are offers applied?** The backend decides eligibility and applies at most one qualifying offer; clients do not submit authoritative discounts.
 
+## Key assumptions
+
+- The seeded people, routes and balances are fictional demonstration records.
+- Business dates and cutoffs come from persisted backend settings; the defaults are `Asia/Kolkata`, 20:00 and 07:00.
+- MongoDB runs as a replica set so transactional operations are available.
+
 ## Hosted access, AI disclosure and limitations
 
-- **Hosted API/mobile URL:** No deployment URL or hosted account details were supplied in the repository or this task, so none are published here.
+- **Deployment status:** Not deployed. Hosted API URL: **Pending**. Android APK link: **Pending**. No deployment URL or hosted account details were supplied, so none are published here.
 - **AI-use disclosure:** AI assistance was used for engineering planning, implementation support and documentation. The project lead is responsible for reviewing and accepting the resulting work.
 - **Scheduling limitation:** In-process cron does not run while the backend is stopped. It is not a distributed scheduler for multiple independent backend processes.
 - **Database limitation:** MongoDB transactions require a replica set or compatible managed MongoDB deployment.
 - **Demo limitation:** Authentication uses a fixed assignment OTP; it is not an SMS delivery system.
+
+## Vacation pauses and delivery streaks
+
+Only successful deliveries on scheduled business dates increment a streak. A Not Delivered result breaks it. Paused vacation dates and individually skipped delivery dates preserve the streak and neither increment nor break it; dates without a scheduled delivery have no effect. A delivery pending Admin review has no streak effect until finalized. Streak reconciliation uses each order's business delivery date, so late Admin decisions are applied to the correct date. Rewards are issued only for enabled configured milestones and are idempotent.
+
+## Scope cuts and demo/submission flow
+
+The assignment implementation uses mock OTP rather than SMS, Razorpay Test Mode rather than live payments, fixed customer-to-rider route mappings rather than geographic optimization, and in-process jobs rather than a managed scheduler. Optional future integrations and production deployment are not represented as complete.
+
+For a local walkthrough: start MongoDB as a replica set, seed data, run the backend and Expo app, then sign in as the active consumer to inspect catalogue/subscription/calendar flows; sign in as the new consumer to verify the empty subscription state; use a Rider account to view stops and record delivery; and use Admin to inspect routes, customers, demand and operations. Fill in the hosted API URL and APK link above only after deployment/build verification, then include the setup and demo credentials with the submission.
 
 ## Checks
 

@@ -18,7 +18,8 @@ Use the fixed assignment OTP `123456` with these seeded fictional phone numbers:
 
 - Admin: `9220000001`
 - Riders: `9110000001`, `9110000002`
-- Consumers: `9000000001`–`9000000020`
+- Active subscribed consumers: `9000000001`–`9000000020`
+- New consumer without a subscription: `9000000021`
 
 Backend authorization enforces the `consumer`, `rider` and `admin` roles. The OTP is for demonstration only and is not delivered by SMS.
 
@@ -57,7 +58,7 @@ The protected internal endpoints `POST /api/v1/internal/order-generation` and `P
 - Rider: authenticate, open today's assigned route/load, inspect customer address/instructions and submit a delivery result with required proof.
 - Admin: authenticate to manage products/settings/routes/offers/customers and inspect generation, delivery-review and reconciliation operations.
 
-Seeded demo data includes the product catalogue, consumers, riders, Admin, subscriptions, rider mappings/routes, wallets, and coherent generated-order/delivery records. It is safe to rerun. Actual historical delivery records are preserved; the seed does not fabricate records that would conflict with their related order, wallet or delivery state.
+Seeded demo data includes the product catalogue, 20 subscribed consumers, one consumer without a subscription, riders, Admin, subscriptions, rider mappings/routes, wallets, and coherent generated-order/delivery records. It is safe to rerun. The no-subscription consumer is excluded from seeded route stops and operational order/history generation. On upgrade from the earlier seed, only that account's deterministic seed-created subscription is removed; generated orders, delivery history, wallet and ledger records remain intact. Actual historical delivery records are preserved; the seed does not fabricate records that would conflict with their related order, wallet or delivery state.
 
 ## Checks
 
