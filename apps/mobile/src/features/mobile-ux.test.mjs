@@ -22,6 +22,7 @@ test('sign-in passes only a complete normalized phone number and keeps incomplet
 
 test('notification popup is globally available, compact, supports all states and auto-dismisses', async () => {
   const popup = await readFile(new URL('../components/ui/notification-popup.tsx', import.meta.url), 'utf8');
+  const statePanel = await readFile(new URL('../components/ui/state-panel.tsx', import.meta.url), 'utf8');
   const root = await readFile(new URL('../app/_layout.tsx', import.meta.url), 'utf8');
   assert.match(root, /<NotificationProvider>/);
   assert.match(popup, /'success' \| 'error' \| 'warning' \| 'info'/);
@@ -29,6 +30,9 @@ test('notification popup is globally available, compact, supports all states and
   assert.match(popup, /setTimeout\(\(\) => setNotification\(null\)/);
   assert.match(popup, /pointerEvents="box-none"/);
   assert.match(popup, /useNotification must be used inside NotificationProvider/);
+  assert.match(statePanel, /if \(kind === 'success'\) showNotification\(\{ kind: 'success', title, message \}\)/);
+  assert.match(statePanel, /if \(kind === 'error'\) showNotification\(\{ kind: 'error', title, message \}\)/);
+  assert.match(statePanel, /if \(kind === 'success' \|\| kind === 'error'\) return null/);
 });
 
 test('transient Consumer success and status feedback uses the shared popup', async () => {
