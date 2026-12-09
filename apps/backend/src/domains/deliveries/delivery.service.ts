@@ -17,6 +17,7 @@ import { OrderGenerationRun } from "../orders/order-generation.model";
 import { User } from "../users/user.model";
 import { recordDeliveryDebit } from "../wallet/wallet.service";
 import { DeliveryAction } from "./delivery-action.model";
+import { reconcileCustomerStreak } from "../rewards/reward.service";
 
 export type RiderDeliveryInput = {
   idempotencyKey: string;
@@ -254,8 +255,13 @@ export async function submitRiderDeliveryAction(
       if (orderUpdate.modifiedCount !== 1) throw conflict("Delivery stop changed while recording the action");
 
       if (onTime && input.outcome === "delivered" && order.totalAmountPaise > 0) {
-        await recordDeliveryDebit(order.userId, order._id, order.totalAmountPaise, session);
+        await recordDeliveryDebit(order.userId, order._id, order.totalAmountPaise, session, {
+          subtotalAmountPaise: order.subtotalAmountPaise ?? order.totalAmountPaise,
+          discountAmountPaise: order.discountAmountPaise ?? 0,
+          ...(order.offerRedemptionId ? { offerRedemptionId: order.offerRedemptionId } : {}),
+        });
       }
+      if (onTime) await reconcileCustomerStreak(order.userId, session);
       return { action: action.toObject(), replayed: false };
     });
   } catch (error) {
@@ -312,6 +318,7 @@ export async function processDeliveryLockout(now = new Date()) {
           } },
           { upsert: true, session },
         );
+        await reconcileCustomerStreak(order.userId, session);
         return true;
       });
       if (changed) marked += 1;
@@ -392,7 +399,11 @@ export async function reviewPendingDeliveryAction(orderId: string, adminId: stri
       if (updatedOrder.modifiedCount !== 1) throw new AppError(409, API_ERROR_CODES.DELIVERY_REVIEW_CONFLICT, "Delivery review changed before it could be saved");
 
       if (acceptedDelivery && order.totalAmountPaise > 0) {
-        await recordDeliveryDebit(order.userId, order._id, order.totalAmountPaise, session);
+        await recordDeliveryDebit(order.userId, order._id, order.totalAmountPaise, session, {
+          subtotalAmountPaise: order.subtotalAmountPaise ?? order.totalAmountPaise,
+          discountAmountPaise: order.discountAmountPaise ?? 0,
+          ...(order.offerRedemptionId ? { offerRedemptionId: order.offerRedemptionId } : {}),
+        });
       }
 
       const updatedAction = await DeliveryAction.findOneAndUpdate(
@@ -408,6 +419,7 @@ export async function reviewPendingDeliveryAction(orderId: string, adminId: stri
         { returnDocument: "after", session },
       ).lean();
       if (!updatedAction) throw new AppError(409, API_ERROR_CODES.DELIVERY_REVIEW_CONFLICT, "Delivery review changed before it could be saved");
+      await reconcileCustomerStreak(order.userId, session);
       return { action: updatedAction, replayed: false };
     });
     if (!result) throw new Error("Delivery review transaction did not complete");

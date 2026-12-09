@@ -253,6 +253,7 @@ async function processPayment(
     recharge.amountPaise,
     bonusAmountPaise,
     session,
+    redemptionId,
   );
   const settled = await Recharge.findOneAndUpdate(
     { _id: recharge._id, status: { $in: ["awaiting_payment", "order_creation_unknown", "order_creation_pending"] } },

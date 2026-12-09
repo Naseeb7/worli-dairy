@@ -9,6 +9,7 @@ import {
   getOffer,
   getOfferUsageReport,
   listOffers,
+  listEligibleConsumerOffers,
   offerIdSchema,
   offerInput,
   offerListQuery,
@@ -18,6 +19,22 @@ import {
 } from "./offer.service";
 
 const router = Router();
+export const consumerOfferRoutes = Router();
+const consumerQuerySchema = z.object({ query: z.object({
+  transactionType: z.enum(["order", "recharge"]),
+  transactionAmountPaise: z.coerce.number().int().positive().safe().optional(),
+}).strict().superRefine((query, context) => {
+  if (query.transactionType === "recharge" && query.transactionAmountPaise === undefined) {
+    context.addIssue({ code: "custom", path: ["transactionAmountPaise"], message: "Recharge preview requires the requested amount" });
+  }
+  if (query.transactionType === "order" && query.transactionAmountPaise !== undefined) {
+    context.addIssue({ code: "custom", path: ["transactionAmountPaise"], message: "Order amount is loaded from the server-generated order" });
+  }
+}) });
+consumerOfferRoutes.get("/eligible", authenticate, authorizeRole("consumer"), validateRequest(consumerQuerySchema), async (req, res) => {
+  const { query } = getValidated<z.infer<typeof consumerQuerySchema>>(req);
+  sendSuccess(res, { offers: await listEligibleConsumerOffers(req.user!.id, query.transactionType, query.transactionAmountPaise) });
+});
 const listSchema = z.object({ query: offerListQuery });
 const createSchema = z.object({ body: offerInput });
 const paramsSchema = z.object({ params: z.object({ offerId: offerIdSchema }) });

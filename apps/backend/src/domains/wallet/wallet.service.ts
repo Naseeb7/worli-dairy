@@ -56,11 +56,15 @@ export async function recordDeliveryDebit(
   orderId: mongoose.Types.ObjectId,
   amountPaise: number,
   session: mongoose.ClientSession,
+  pricing?: { subtotalAmountPaise: number; discountAmountPaise: number; offerRedemptionId?: mongoose.Types.ObjectId },
 ) {
   const idempotencyKey = `delivery:${String(orderId)}`;
   const existing = await WalletTransaction.findOne({ userId, idempotencyKey }).session(session).lean();
   if (existing) {
-    if (existing.type !== "delivery_debit" || existing.amountPaise !== amountPaise) {
+    if (existing.type !== "delivery_debit" || existing.amountPaise !== amountPaise
+      || (pricing && (existing.subtotalAmountPaise !== pricing.subtotalAmountPaise
+        || existing.discountAmountPaise !== pricing.discountAmountPaise
+        || String(existing.offerRedemptionId ?? "") !== String(pricing.offerRedemptionId ?? "")))) {
       throw new AppError(409, API_ERROR_CODES.IDEMPOTENCY_KEY_CONFLICT, "Delivery debit key conflicts with an existing wallet transaction");
     }
     return { transaction: existing, replayed: true };
@@ -89,6 +93,9 @@ export async function recordDeliveryDebit(
     userId,
     walletId: updatedWallet._id,
     type: "delivery_debit",
+    orderId,
+    ...(pricing ? { subtotalAmountPaise: pricing.subtotalAmountPaise, discountAmountPaise: pricing.discountAmountPaise,
+      ...(pricing.offerRedemptionId ? { offerRedemptionId: pricing.offerRedemptionId } : {}) } : {}),
     amountPaise,
     balanceDeltaPaise: -amountPaise,
     balanceAfterPaise: updatedWallet.balancePaise,
@@ -104,6 +111,7 @@ export async function recordRechargeCredits(
   principalAmountPaise: number,
   bonusAmountPaise: number,
   session: mongoose.ClientSession,
+  offerRedemptionId?: mongoose.Types.ObjectId,
 ) {
   if (!Number.isSafeInteger(principalAmountPaise) || principalAmountPaise <= 0
     || !Number.isSafeInteger(bonusAmountPaise) || bonusAmountPaise < 0) {
@@ -118,7 +126,8 @@ export async function recordRechargeCredits(
       || existingPrincipal.amountPaise !== principalAmountPaise
       || String(existingPrincipal.rechargeId) !== String(rechargeId)
       || (bonusAmountPaise > 0 && (existingBonus?.type !== "recharge_bonus_credit"
-        || existingBonus.amountPaise !== bonusAmountPaise || String(existingBonus.rechargeId) !== String(rechargeId)))
+        || existingBonus.amountPaise !== bonusAmountPaise || String(existingBonus.rechargeId) !== String(rechargeId)
+        || String(existingBonus.offerRedemptionId ?? "") !== String(offerRedemptionId ?? "")))
       || (bonusAmountPaise === 0 && existingBonus)) {
       throw new AppError(409, API_ERROR_CODES.IDEMPOTENCY_KEY_CONFLICT, "Recharge ledger entries conflict with the settled payment");
     }
@@ -154,6 +163,7 @@ export async function recordRechargeCredits(
     }
     const [bonusTransaction] = await WalletTransaction.create([{
       userId, walletId: bonusWallet._id, rechargeId, type: "recharge_bonus_credit",
+      ...(offerRedemptionId ? { offerRedemptionId } : {}),
       amountPaise: bonusAmountPaise, balanceDeltaPaise: bonusAmountPaise,
       balanceAfterPaise: bonusWallet.balancePaise, reason: `Recharge promotional bonus ${String(rechargeId)}`,
       idempotencyKey: bonusKey,
@@ -161,6 +171,39 @@ export async function recordRechargeCredits(
     bonus = bonusTransaction.toObject() as WalletTransactionRecord;
   }
   return { principal: principal.toObject() as WalletTransactionRecord, bonus, replayed: false };
+}
+
+export async function recordRewardCredit(
+  userId: mongoose.Types.ObjectId,
+  milestoneDays: number,
+  amountPaise: number,
+  session: mongoose.ClientSession,
+) {
+  const idempotencyKey = `reward:${String(userId)}:${milestoneDays}`;
+  const existing = await WalletTransaction.findOne({ userId, idempotencyKey }).session(session).lean();
+  if (existing) {
+    if (existing.type !== "reward_credit" || existing.amountPaise !== amountPaise) {
+      throw new AppError(409, API_ERROR_CODES.IDEMPOTENCY_KEY_CONFLICT, "Reward credit conflicts with the existing milestone transaction");
+    }
+    return existing;
+  }
+  if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0) {
+    throw new AppError(409, API_ERROR_CODES.WALLET_BALANCE_LIMIT_EXCEEDED, "Reward credit is outside the supported safe integer range");
+  }
+  const wallet = await getOrCreateWallet(String(userId), session);
+  if (!wallet) throw new Error("Wallet could not be initialized for reward issuance");
+  const updated = await Wallet.findOneAndUpdate(
+    { _id: wallet._id, balancePaise: { $gte: Number.MIN_SAFE_INTEGER, $lte: Number.MAX_SAFE_INTEGER - amountPaise } },
+    { $inc: { balancePaise: amountPaise } },
+    { returnDocument: "after", session, runValidators: true },
+  ).lean();
+  if (!updated) throw new AppError(409, API_ERROR_CODES.WALLET_BALANCE_LIMIT_EXCEEDED, "Reward credit would exceed the safe wallet balance range");
+  const [transaction] = await WalletTransaction.create([{
+    userId, walletId: updated._id, type: "reward_credit", amountPaise,
+    balanceDeltaPaise: amountPaise, balanceAfterPaise: updated.balancePaise,
+    reason: `${milestoneDays}-day delivery streak milestone reward`, idempotencyKey,
+  }], { session });
+  return transaction.toObject() as WalletTransactionRecord;
 }
 
 export async function getWallet(userId: string) {

@@ -11,6 +11,7 @@ const rewardMilestoneSchema = new mongoose.Schema({
 const rewardConfigurationSchema = new mongoose.Schema({
   _id: { type: String, enum: ["default"], default: "default", required: true },
   revision: { type: Number, required: true, default: 1, min: 1, validate: Number.isSafeInteger },
+  updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
   milestones: {
     type: [rewardMilestoneSchema],
     required: true,
