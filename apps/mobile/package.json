@@ -45,7 +45,8 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "lint": "expo lint",
-    "dev": "expo start"
+    "dev": "expo start",
+    "postinstall": "cd ../.. && npm run build --workspace @worli-dairy/shared"
   },
   "private": true
 }
