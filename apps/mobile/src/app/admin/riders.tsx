@@ -62,8 +62,7 @@ export default function AdminRiderCreationScreen() {
 
   return (
     <AppScreen>
-      <Text variant="title">Create rider</Text>
-      <Text>Enter the rider name and phone number required by the backend.</Text>
+      <Text>Enter the rider’s name and phone number.</Text>
       <TextInput accessibilityLabel="Rider name" maxLength={101} onChangeText={setName} placeholder="Name" placeholderTextColor={theme.textSecondary} value={name} style={[styles.input, { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border }]} />
       <TextInput accessibilityLabel="Rider phone" keyboardType="phone-pad" onChangeText={setPhone} placeholder="Phone number" placeholderTextColor={theme.textSecondary} value={phone} style={[styles.input, { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border }]} />
       {error ? <StatePanel kind="error" title="Rider could not be created" message={error} /> : null}

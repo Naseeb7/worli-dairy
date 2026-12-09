@@ -11,6 +11,7 @@ import { isUnauthorizedError } from '@/features/auth/api';
 import { useSession } from '@/features/auth/session-context';
 import { listPendingDeliveryReviews, type AdminDeliveryReview } from '@/features/admin/api';
 import { useTheme } from '@/hooks/use-theme';
+import { displayLabel } from '@/features/display-labels';
 
 export default function AdminHome() {
   const theme = useTheme();
@@ -40,8 +41,7 @@ export default function AdminHome() {
 
   return (
     <AppScreen scroll={false}>
-      <Text variant="title">Operations overview</Text>
-      <Text style={{ color: theme.textSecondary }}>Pending delivery reviews returned by the backend.</Text>
+      <Text style={{ color: theme.textSecondary }}>Delivery actions waiting for review.</Text>
       {loading ? <StatePanel kind="loading" title="Loading operations" message="Fetching pending delivery reviews." /> : null}
       {!loading && error ? <StatePanel kind="error" title="Overview could not load" message={error} /> : null}
       {!loading && error ? <ActionButton title="Try again" onPress={() => void load()} /> : null}
@@ -56,12 +56,12 @@ export default function AdminHome() {
             <Text style={{ color: theme.textSecondary }}>Count from the current pending review queue.</Text>
             <ActionButton title="Open delivery reviews" onPress={() => router.push('/admin/reviews' as Href)} />
           </View>
-          {reviews.length === 0 ? <StatePanel title="No pending delivery reviews" message="The backend returned no actions awaiting review." /> : (
+          {reviews.length === 0 ? <StatePanel title="No pending delivery reviews" message="There are no delivery actions waiting for review." /> : (
             <View style={styles.list}>
               {reviews.slice(0, 5).map(({ action, order }) => (
                 <View key={action.id} style={[styles.review, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
                   <Text variant="heading">{order?.customer.name ?? 'Order details unavailable'}</Text>
-                  <Text>Order {action.orderId} · {action.outcome === 'delivered' ? 'Delivered' : `Not delivered${action.reason ? `: ${action.reason}` : ''}`}</Text>
+                  <Text>Order {action.orderId} · {action.outcome === 'delivered' ? 'Delivered' : `Not delivered${action.reason ? `: ${displayLabel(action.reason)}` : ''}`}</Text>
                   <Text variant="caption" style={{ color: theme.textSecondary }}>Received {new Date(action.serverReceivedAt).toLocaleString()}</Text>
                 </View>
               ))}

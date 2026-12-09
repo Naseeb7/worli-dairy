@@ -105,9 +105,9 @@ test('FA-3 Admin screens expose backend-driven loading, empty, error and incompl
   assert.match(routes, /route\.delivered/);
   assert.match(routes, /RefreshControl/);
   assert.match(catalog, /PRODUCT_EXISTS/);
-  assert.match(catalog, /<Modal visible=\{formVisible\}/);
+  assert.match(catalog, /formVisible \? <View style=\{\[styles\.formCard/);
   assert.match(catalog, /<NotificationViewport \/>/);
-  assert.match(catalog, /selected \? <View style=\{styles\.statusControl\}/);
+  assert.match(catalog, /selected \? <View style=\{\[styles\.statusControl/);
   assert.match(catalog, /listAdminProducts\(accessToken\)/);
   assert.match(catalog, /PRODUCT_EXISTS/);
   assert.match(catalog, /setIsActive=|onValueChange=\{setIsActive\}/);

@@ -44,15 +44,14 @@ export default function AdminRouteStatusScreen() {
 
   return (
     <AppScreen scroll={false}>
-      <Text variant="title">Route delivery status</Text>
       {loading ? <StatePanel kind="loading" title="Loading route status" message="Fetching current business-date counts." /> : null}
       {!loading && error ? <StatePanel kind="error" title="Route status could not load" message={error} /> : null}
       {!loading && error ? <ActionButton title="Try again" onPress={() => void load()} /> : null}
       {!loading && !error && status ? (
         <ScrollView refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />} contentContainerStyle={styles.content}>
           <Text>Business date: {status.deliveryDate}</Text>
-          <Text style={{ color: theme.textSecondary }}>Updated: {new Date(status.updatedAt).toLocaleString()}. Pull to refresh for a new backend response.</Text>
-          {status.routes.length === 0 ? <StatePanel title="No routes returned" message="The backend returned no route rows for this business date." /> : status.routes.map((route) => (
+          <Text style={{ color: theme.textSecondary }}>Updated: {new Date(status.updatedAt).toLocaleString()}. Pull to refresh for the latest status.</Text>
+          {status.routes.length === 0 ? <StatePanel title="No route activity" message="There is no route status to show for this business date." /> : status.routes.map((route) => (
             <View key={route.routeId} style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
               <Text variant="heading">{route.routeName}</Text>
               {route.riderName ? <Text>Rider: {route.riderName}</Text> : null}

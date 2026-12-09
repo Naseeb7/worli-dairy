@@ -15,6 +15,7 @@ import { formatRupees } from '@/features/consumer/format';
 import { useTheme } from '@/hooks/use-theme';
 import { BusinessDateTimeField, businessDateTimeParts } from '@/components/ui/business-date-time-field';
 import { businessDateAt } from '@/features/business-date';
+import { displayLabel } from '@/features/display-labels';
 
 type OfferDraft = {
   name: string;
@@ -135,8 +136,7 @@ export default function AdminOffersScreen() {
   if (loading) return <AppScreen><StatePanel kind="loading" title="Loading offers" message="Getting offers and their usage reports." /></AppScreen>;
   return (
     <AppScreen>
-      <Text variant="title">Offers management</Text>
-      <Text style={{ color: theme.textSecondary }}>Eligibility and savings are calculated and enforced by the backend.</Text>
+      <Text style={{ color: theme.textSecondary }}>Offer eligibility and savings are confirmed when an order or recharge is processed.</Text>
       {error ? <StatePanel kind="error" title="Offer update needs attention" message={error} /> : null}
       {success ? <StatePanel kind="success" title="Offer saved" message={success} /> : null}
       <ActionButton title={formOpen ? 'Close offer form' : 'Create offer'} onPress={() => formOpen ? setFormOpen(false) : openNewForm()} disabled={busy || (!formOpen && !businessTimezone)} />
@@ -167,13 +167,13 @@ export default function AdminOffersScreen() {
         <ActionButton title={busy ? 'Saving…' : editingOffer ? 'Save offer changes' : 'Create offer'} disabled={busy} onPress={() => void saveOffer()} />
       </View> : null}
 
-      {offers.length === 0 ? <StatePanel title="No offers" message="The backend returned no offers." /> : offers.map((offer) => {
+      {offers.length === 0 ? <StatePanel title="No offers" message="No offers have been created yet." /> : offers.map((offer) => {
         const report = usage[offer.id];
         return <View key={offer.id} style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
-          <Text variant="heading">{offer.name} · {offer.status}</Text>
+          <Text variant="heading">{offer.name} · {displayLabel(offer.status)}</Text>
           {offer.description ? <Text>{offer.description}</Text> : null}
-          <Text>Type: {offer.type.replace('_', ' ')} · {offer.valueType === 'fixed_paise' ? `${offer.value} paise` : `${offer.value}%`}</Text>
-          <Text>Eligibility: {offer.eligibilityAudience.replace('_', ' ')} · Limit {offer.perCustomerUsageLimit} per customer</Text>
+          <Text>Type: {displayLabel(offer.type)} · {offer.valueType === 'fixed_paise' ? `${offer.value} paise` : `${offer.value}%`}</Text>
+          <Text>Eligibility: {displayLabel(offer.eligibilityAudience)} · Limit {offer.perCustomerUsageLimit} per customer</Text>
           <Text>Period: {new Date(offer.startsAt).toLocaleString()} – {new Date(offer.endsAt).toLocaleString()}</Text>
           <Text>Currently available: {offer.currentlyAvailable ? 'Yes' : 'No'}</Text>
           {report ? <Text>Usage: {report.redemptionCount} redemptions · Discounts {formatRupees(report.totalDiscountPaise)} · Recharge bonuses {formatRupees(report.totalRechargeBonusPaise)}</Text> : <Text style={{ color: theme.textSecondary }}>Usage report unavailable.</Text>}
@@ -191,12 +191,12 @@ function Field({ label, theme, ...props }: { label: string; theme: ReturnType<ty
 function ChoiceGroup<T extends string>({ label, values, selected, labels, onSelect }: {
   label: string; values: readonly T[]; selected: T; labels: Record<T, string>; onSelect: (value: T) => void;
 }) {
-  return <View style={styles.field}><Text>{label}</Text>{values.map((value) => <ActionButton key={value} title={`${selected === value ? '✓ ' : ''}${labels[value]}`} style={selected === value ? undefined : styles.secondary} onPress={() => onSelect(value)} />)}</View>;
+  const theme = useTheme();
+  return <View style={styles.field}><Text>{label}</Text>{values.map((value) => <ActionButton key={value} title={`${selected === value ? '✓ ' : ''}${labels[value]}`} style={selected === value ? undefined : { backgroundColor: theme.secondaryAction }} onPress={() => onSelect(value)} />)}</View>;
 }
 
 const styles = StyleSheet.create({
   card: { padding: Spacing.three, borderWidth: 1, borderRadius: 14, gap: Spacing.two },
   field: { gap: Spacing.one },
   input: { minHeight: 48, borderWidth: 1, borderRadius: 10, paddingHorizontal: Spacing.three },
-  secondary: { backgroundColor: '#52606D' },
 });

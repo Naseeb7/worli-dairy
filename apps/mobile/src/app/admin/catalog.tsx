@@ -1,6 +1,6 @@
-import { useCallback, useRef, useState } from 'react';
-import { KeyboardAvoidingView, Modal, Platform, RefreshControl, ScrollView, StyleSheet, Switch, TextInput, View } from 'react-native';
-import { useFocusEffect } from 'expo-router';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, RefreshControl, ScrollView, StyleSheet, Switch, TextInput, View, type ScrollViewInstance } from 'react-native';
+import { useFocusEffect, usePreventRemove } from 'expo-router';
 
 import { ActionButton } from '@/components/ui/action-button';
 import { AppScreen } from '@/components/ui/app-screen';
@@ -26,6 +26,7 @@ function priceToPaise(value: string): number | null {
 
 export default function AdminCatalogScreen() {
   const theme = useTheme();
+  const pageScroll = useRef<ScrollViewInstance>(null);
   const { showNotification } = useNotification();
   const { accessToken, signOut } = useSession();
   const [products, setProducts] = useState<Product[]>([]);
@@ -64,6 +65,19 @@ export default function AdminCatalogScreen() {
   }, [accessToken, signOut]);
 
   useFocusEffect(useCallback(() => { void load(); }, [load]));
+
+  usePreventRemove(formVisible && !busy, ({ repeat }) => {
+      Alert.alert('Leave this form?', 'Your unsaved product changes will be discarded.', [
+        { text: 'Keep editing', style: 'cancel' },
+        { text: 'Leave and discard', style: 'destructive', onPress: () => { resetForm(); repeat(); } },
+      ]);
+  });
+
+  useEffect(() => {
+    if (!formVisible) return;
+    const frame = requestAnimationFrame(() => pageScroll.current?.scrollToEnd({ animated: true }));
+    return () => cancelAnimationFrame(frame);
+  }, [formVisible]);
 
   function resetForm(open = false) {
     setFormVisible(open);
@@ -115,7 +129,7 @@ export default function AdminCatalogScreen() {
         return [...remaining, saved].sort((left, right) => left.name.localeCompare(right.name));
       });
       resetForm();
-      showNotification({ kind: 'success', title: editing ? 'Product updated' : 'Product added', message: `${saved.name} is ${saved.isActive ? 'active' : 'inactive'} as confirmed by the backend.` });
+      showNotification({ kind: 'success', title: editing ? 'Product updated' : 'Product added', message: `${saved.name} is now ${saved.isActive ? 'active' : 'inactive'}.` });
     } catch (cause) {
       if (isUnauthorizedError(cause)) signOut();
       setFormError(cause instanceof ApiClientError && cause.response?.error.code === 'PRODUCT_EXISTS'
@@ -129,14 +143,43 @@ export default function AdminCatalogScreen() {
 
   return (
     <AppScreen scroll={false}>
-      <ScrollView refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />} contentContainerStyle={styles.content}>
-        <Text variant="title">Product catalogue</Text>
+      <ScrollView ref={pageScroll} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />} contentContainerStyle={styles.content}>
         <Text style={{ color: theme.textSecondary }}>Manage products using the Admin product endpoints. Price is entered in rupees and sent as paise.</Text>
         {loading ? <StatePanel kind="loading" title="Loading products" message="Fetching products available in the catalogue." /> : null}
         {!loading && loadError ? <StatePanel kind="error" title="Products could not load" message={loadError} /> : null}
         {!loading && loadError ? <ActionButton title="Try again" onPress={() => void load()} /> : null}
-        {!loading && !loadError && products.length === 0 ? <StatePanel title="No products" message="The backend returned no products." /> : null}
+        {!loading && !loadError && products.length === 0 ? <StatePanel title="No products" message="No products were found." /> : null}
         {!loading ? <ActionButton title="Add product" disabled={busy} onPress={() => resetForm(true)} /> : null}
+        {formVisible ? <View style={[styles.formCard, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
+          <View style={styles.modalHeader}>
+            <Text variant="heading">{selected ? `Edit product: ${selected.name}` : 'Add product'}</Text>
+            <ActionButton title="Close" disabled={busy} onPress={() => resetForm()} style={styles.closeButton} />
+          </View>
+          <View style={styles.form}>
+            <Text>Product name</Text>
+            <TextInput accessibilityLabel="Product name" value={name} onChangeText={setName} placeholder="Product name" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, backgroundColor: theme.background, borderColor: theme.border }]} />
+            <Text>Description</Text>
+            <TextInput accessibilityLabel="Product description" value={description} onChangeText={setDescription} placeholder="Description" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, backgroundColor: theme.background, borderColor: theme.border }]} />
+            <Text>Price in rupees</Text>
+            <TextInput accessibilityLabel="Product price in rupees" keyboardType="decimal-pad" value={price} onChangeText={setPrice} placeholder="Price in rupees" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, backgroundColor: theme.background, borderColor: theme.border }]} />
+            <Text>Pack quantity</Text>
+            <TextInput accessibilityLabel="Product pack quantity" keyboardType="number-pad" value={quantity} onChangeText={setQuantity} placeholder="Pack quantity" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, backgroundColor: theme.background, borderColor: theme.border }]} />
+            <Text>Unit</Text>
+            <TextInput accessibilityLabel="Product unit" value={unit} onChangeText={setUnit} placeholder="Unit (for example, L)" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, backgroundColor: theme.background, borderColor: theme.border }]} />
+            {selected ? <View style={[styles.statusControl, { borderColor: theme.border }]}>
+              <View style={styles.statusCopy}>
+                <Text variant="heading">Product status</Text>
+                <Text style={{ color: isActive ? theme.success : theme.textSecondary }}>{isActive ? 'Active' : 'Inactive'}</Text>
+              </View>
+              <Switch accessibilityLabel="Product active status" value={isActive} onValueChange={setIsActive} disabled={busy} trackColor={{ false: theme.border, true: theme.primary }} />
+            </View> : null}
+            {formError ? <Text accessibilityRole="alert" style={{ color: theme.danger }}>{formError}</Text> : null}
+            <View style={styles.formActions}>
+              <ActionButton title="Cancel" disabled={busy} onPress={() => resetForm()} style={styles.cancelButton} />
+              <ActionButton title={busy ? 'Saving…' : selected ? 'Save changes' : 'Create product'} disabled={busy} onPress={() => void submit()} />
+            </View>
+          </View>
+        </View> : null}
         {!loading && products.length > 0 ? (
           <View style={styles.list}>
           {products.map((product) => (
@@ -151,36 +194,7 @@ export default function AdminCatalogScreen() {
           </View>
         ) : null}
       </ScrollView>
-      <Modal visible={formVisible} transparent animationType="slide" statusBarTranslucent onRequestClose={() => { if (!busy) resetForm(); }}>
-        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.modalBackdrop}>
-          <NotificationViewport />
-          <View style={[styles.modalCard, { backgroundColor: theme.background, borderColor: theme.border }]}>
-            <View style={styles.modalHeader}>
-              <Text variant="heading">{selected ? `Edit product: ${selected.name}` : 'Add product'}</Text>
-              <ActionButton title="Close" disabled={busy} onPress={() => resetForm()} style={styles.closeButton} />
-            </View>
-            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.form}>
-              <TextInput accessibilityLabel="Product name" value={name} onChangeText={setName} placeholder="Name" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border }]} />
-              <TextInput accessibilityLabel="Product description" value={description} onChangeText={setDescription} placeholder="Description" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border }]} />
-              <TextInput accessibilityLabel="Product price in rupees" keyboardType="decimal-pad" value={price} onChangeText={setPrice} placeholder="Price in rupees" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border }]} />
-              <TextInput accessibilityLabel="Product pack quantity" keyboardType="number-pad" value={quantity} onChangeText={setQuantity} placeholder="Pack quantity" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border }]} />
-              <TextInput accessibilityLabel="Product unit" value={unit} onChangeText={setUnit} placeholder="Unit (for example, L)" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border }]} />
-              {selected ? <View style={styles.statusControl}>
-                <View style={styles.statusCopy}>
-                  <Text variant="heading">Product status</Text>
-                  <Text style={{ color: isActive ? theme.primary : theme.textSecondary }}>{isActive ? 'Active' : 'Inactive'}</Text>
-                </View>
-                <Switch accessibilityLabel="Product active status" value={isActive} onValueChange={setIsActive} disabled={busy} trackColor={{ false: theme.border, true: theme.primary }} />
-              </View> : null}
-              {formError ? <StatePanel kind="error" title="Product was not saved" message={formError} /> : null}
-              <View style={styles.formActions}>
-                <ActionButton title="Cancel" disabled={busy} onPress={() => resetForm()} style={styles.cancelButton} />
-                <ActionButton title={busy ? 'Saving…' : selected ? 'Save changes' : 'Create product'} disabled={busy} onPress={() => void submit()} />
-              </View>
-            </ScrollView>
-          </View>
-        </KeyboardAvoidingView>
-      </Modal>
+      <NotificationViewport />
     </AppScreen>
   );
 }
@@ -191,11 +205,10 @@ const styles = StyleSheet.create({
   product: { padding: Spacing.three, borderWidth: 1, borderRadius: 14, gap: Spacing.two },
   form: { gap: Spacing.two, paddingBottom: Spacing.three },
   input: { minHeight: 46, borderWidth: 1, borderRadius: 10, paddingHorizontal: Spacing.three },
-  modalBackdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.45)' },
-  modalCard: { maxHeight: '92%', borderTopLeftRadius: 20, borderTopRightRadius: 20, borderWidth: 1, padding: Spacing.three, gap: Spacing.two },
+  formCard: { borderWidth: 1, borderRadius: 14, padding: Spacing.three, gap: Spacing.two },
   modalHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.two },
   closeButton: { minHeight: 40, alignSelf: 'auto' },
-  statusControl: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderWidth: 1, borderColor: '#8888', borderRadius: 10, paddingHorizontal: Spacing.three, paddingVertical: Spacing.two },
+  statusControl: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderWidth: 1, borderRadius: 10, paddingHorizontal: Spacing.three, paddingVertical: Spacing.two },
   statusCopy: { gap: Spacing.one },
   formActions: { flexDirection: 'row', gap: Spacing.two },
   cancelButton: { flex: 1 },

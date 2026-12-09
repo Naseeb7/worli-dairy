@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Modal, RefreshControl, ScrollView, StyleSheet, Switch, TextInput, View } from 'react-native';
+import { Alert, KeyboardAvoidingView, Modal, Platform, RefreshControl, ScrollView, StyleSheet, Switch, TextInput, View } from 'react-native';
+import { usePreventRemove } from 'expo-router';
 
 import type { AdminCustomerListItemContract, RiderRouteContract } from '@worli-dairy/shared';
 import { ActionButton } from '@/components/ui/action-button';
@@ -84,6 +85,16 @@ export default function AdminRoutesScreen() {
   }, [accessToken, signOut]);
 
   useEffect(() => { void load(); }, [load]);
+
+  usePreventRemove((Boolean(editorMode) || directEditorOpen) && !busy, ({ repeat }) => {
+      Alert.alert('Leave this form?', 'Your unsaved route or customer assignment edits will be discarded.', [
+        { text: 'Keep editing', style: 'cancel' },
+        { text: 'Leave and discard', style: 'destructive', onPress: () => {
+          setEditorMode(null); setDirectEditorOpen(false); setSelectedRouteId(null); setRouteReason(''); setDirectReason('');
+          repeat();
+        } },
+      ]);
+  });
 
   const userById = useMemo(() => new Map(users.map((user) => [user._id, user])), [users]);
   const customerById = useMemo(() => new Map(customers.map((customer) => [customer.id, customer])), [customers]);
@@ -264,7 +275,7 @@ export default function AdminRoutesScreen() {
         await updateAdminRoute(accessToken, selectedRoute.id, details);
       };
 
-      // The backend only permits deactivation after a route has no assigned customers.
+      // Routes can be deactivated only after their customer assignments are removed.
       if (details.isActive === false) {
         await saveStops();
         await saveDetails();
@@ -298,8 +309,8 @@ export default function AdminRoutesScreen() {
       const refreshed = await load(true);
       if (refreshed) {
         closeAfterSave(directRiderId
-          ? `${result.name} is assigned directly to a rider. Any delivery route and stop order were cleared by the backend.`
-          : `${result.name} is unassigned. The backend did not place the customer on another delivery route.`);
+          ? `${result.name} is assigned directly to a rider. Any delivery route and stop order were cleared.`
+          : `${result.name} is unassigned and was not added to another delivery route.`);
       } else {
         setDirectEditorOpen(false);
         resetDirectForm();
@@ -332,8 +343,7 @@ export default function AdminRoutesScreen() {
 
   return (
     <AppScreen scroll={false}>
-      <ScrollView refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />} contentContainerStyle={styles.content}>
-        <Text variant="title">Delivery routes</Text>
+      <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />} contentContainerStyle={styles.content}>
         {error ? <StatePanel kind="error" title="Route management needs attention" message={error} /> : null}
         {message ? <StatePanel kind="success" title="Delivery route updated" message={message} /> : null}
         <ActionButton title="Refresh routes" disabled={refreshing || busy} onPress={() => void load(true)} />
@@ -350,7 +360,7 @@ export default function AdminRoutesScreen() {
             <ActionButton title="Create route" disabled={busy || activeRiders.length === 0} onPress={() => void openCreateRoute()} />
           </View>
           {activeRiders.length === 0 ? <Text style={{ color: theme.textSecondary }}>No active riders are available for route creation.</Text> : null}
-          {routes.length === 0 ? <StatePanel title="No routes" message="The backend returned no delivery routes. Create one to prepare ordered delivery stops." /> : routes.map((route) => (
+          {routes.length === 0 ? <StatePanel title="No routes" message="No delivery routes were found. Create one to prepare ordered delivery stops." /> : routes.map((route) => (
             <View key={route.id} style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
               <Text variant="heading">{route.name}</Text>
               <Text>Rider: {route.riderName || 'Name unavailable'} · {route.isActive ? 'Active' : 'Inactive'}</Text>
@@ -395,25 +405,25 @@ export default function AdminRoutesScreen() {
       </ScrollView>
 
       <Modal visible={editorMode !== null} transparent animationType="slide" onRequestClose={closeEditors}>
-        <View style={styles.modalBackdrop}>
-          <View style={[styles.modalCard, { backgroundColor: theme.background, borderColor: theme.border }]}>
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : Platform.OS === 'android' ? 'height' : undefined} style={[styles.modalBackdrop, { backgroundColor: theme.scrim }]}>
+          <View style={[styles.modalCard, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
             <View style={styles.modalHeader}>
-              <Text variant="heading">{editorMode === 'create' ? 'Create delivery route' : `Edit delivery route: ${selectedRoute?.name ?? ''}`}</Text>
+              <Text variant="heading" style={styles.modalTitle}>{editorMode === 'create' ? 'Create delivery route' : `Edit delivery route: ${selectedRoute?.name ?? ''}`}</Text>
               <ActionButton title="Close" disabled={busy} onPress={closeEditors} style={styles.closeButton} />
             </View>
-            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.form}>
+            <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={styles.form}>
               <Text variant="heading">Route details</Text>
               <TextInput accessibilityLabel="Route name" value={routeName} onChangeText={setRouteName} maxLength={101} placeholder="Route name" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border }]} />
               <Text>Select an active rider</Text>
               {editorMode === 'edit' && routeRiderId && !activeRiders.some((rider) => rider._id === routeRiderId)
                 ? <Text style={{ color: theme.textSecondary }}>Current rider: {userById.get(routeRiderId)?.name ?? selectedRoute?.riderName ?? 'Inactive or unavailable rider'} (inactive)</Text>
                 : null}
-              {activeRiders.map((rider) => <ActionButton key={rider._id} title={`${routeRiderId === rider._id ? '✓ ' : ''}${rider.name} · ${rider.phone}`} style={routeRiderId === rider._id ? undefined : styles.secondary} disabled={busy} onPress={() => setRouteRiderId(rider._id)} />)}
+              {activeRiders.map((rider) => <ActionButton key={rider._id} title={`${routeRiderId === rider._id ? '✓ ' : ''}${rider.name} · ${rider.phone}`} style={routeRiderId === rider._id ? undefined : { backgroundColor: theme.secondaryAction }} disabled={busy} onPress={() => setRouteRiderId(rider._id)} />)}
               {editorMode === 'edit' ? <View style={styles.switchRow}><Text>Route active</Text><Switch value={routeActive} onValueChange={setRouteActive} disabled={busy} /></View> : null}
 
               {editorMode === 'edit' ? <>
                 <Text variant="heading">Ordered delivery stops</Text>
-                {!routeActive && selectedRouteCustomers.length > 0 ? <Text style={{ color: theme.danger }}>The backend only allows deactivation after every customer is removed from this route.</Text> : null}
+                {!routeActive && selectedRouteCustomers.length > 0 ? <Text style={{ color: theme.danger }}>Remove every customer from this route before deactivating it.</Text> : null}
                 {!routeActive ? <Text style={{ color: theme.danger }}>Activate this route before changing its customer stops.</Text> : null}
                 {selectedRouteCustomers.length === 0
                   ? <Text style={{ color: theme.textSecondary }}>No customers assigned. The route remains available for future delivery stops.</Text>
@@ -422,7 +432,7 @@ export default function AdminRoutesScreen() {
                       <Text style={styles.stopName}>Stop {index + 1}: {customer.name}</Text>
                       <ActionButton title="↑" accessibilityLabel={`Move ${customer.name} up`} disabled={busy || !assignmentEditingEnabled || index === 0} onPress={() => moveCustomer(customer.id, -1)} style={styles.orderButton} />
                       <ActionButton title="↓" accessibilityLabel={`Move ${customer.name} down`} disabled={busy || !assignmentEditingEnabled || index === selectedRouteCustomers.length - 1} onPress={() => moveCustomer(customer.id, 1)} style={styles.orderButton} />
-                      <ActionButton title="Remove" disabled={busy || !assignmentEditingEnabled} onPress={() => toggleCustomer(customer.id)} style={styles.secondary} />
+                      <ActionButton title="Remove" disabled={busy || !assignmentEditingEnabled} onPress={() => toggleCustomer(customer.id)} style={{ backgroundColor: theme.secondaryAction }} />
                     </View>
                   ))}
                 <Text>Add or reassign customers to this route</Text>
@@ -433,33 +443,33 @@ export default function AdminRoutesScreen() {
                   const currentAssignment = currentRoute
                     ? ` · currently on ${currentRoute.name}`
                     : currentRider ? ` · direct to ${currentRider.name}` : '';
-                  return <ActionButton key={customer.id} title={`Add ${customer.name}${currentAssignment}`} style={styles.secondary} disabled={busy || !assignmentEditingEnabled} onPress={() => toggleCustomer(customer.id)} />;
+                  return <ActionButton key={customer.id} title={`Add ${customer.name}${currentAssignment}`} style={{ backgroundColor: theme.secondaryAction }} disabled={busy || !assignmentEditingEnabled} onPress={() => toggleCustomer(customer.id)} />;
                 })}
-                <Text style={{ color: theme.textSecondary }}>Saving replaces this route’s ordered customer stops. Customers selected here can be reassigned from another route by the backend; direct rider assignments are cleared.</Text>
+                <Text style={{ color: theme.textSecondary }}>Saving replaces this route’s ordered customer stops. Selected customers move from their previous route, and direct rider assignments are cleared.</Text>
                 <TextInput value={routeReason} onChangeText={setRouteReason} placeholder="Reason for assignment changes" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border }]} />
                 <View style={styles.switchRow}><Text style={styles.grow}>Confirm changes on a started route</Text><Switch value={confirmStartedRoute} onValueChange={setConfirmStartedRoute} disabled={busy} /></View>
               </> : null}
 
-              {error ? <StatePanel kind="error" title="Changes were not completed" message={error} /> : null}
+              {error ? <Text accessibilityRole="alert" style={{ color: theme.danger }}>{error}</Text> : null}
               <View style={styles.formActions}>
                 <ActionButton title="Cancel" disabled={busy} onPress={closeEditors} style={styles.cancelButton} />
                 <ActionButton title={busy ? 'Saving…' : editorMode === 'create' ? 'Create route' : 'Save route'} disabled={busy || !routeRiderId} onPress={() => void (editorMode === 'create' ? createRoute() : saveRoute())} />
               </View>
             </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       <Modal visible={directEditorOpen} transparent animationType="slide" onRequestClose={closeEditors}>
-        <View style={styles.modalBackdrop}>
-          <View style={[styles.modalCard, { backgroundColor: theme.background, borderColor: theme.border }]}>
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : Platform.OS === 'android' ? 'height' : undefined} style={[styles.modalBackdrop, { backgroundColor: theme.scrim }]}>
+          <View style={[styles.modalCard, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
             <View style={styles.modalHeader}>
               <Text variant="heading">Direct rider assignment</Text>
               <ActionButton title="Close" disabled={busy} onPress={closeEditors} style={styles.closeButton} />
             </View>
-            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.form}>
+            <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={styles.form}>
               <Text>Select a customer</Text>
-              {customers.map((customer) => <ActionButton key={customer.id} title={`${directCustomerId === customer.id ? '✓ ' : ''}${customer.name} · ${customer.phone}`} style={directCustomerId === customer.id ? undefined : styles.secondary} disabled={busy} onPress={() => {
+              {customers.map((customer) => <ActionButton key={customer.id} title={`${directCustomerId === customer.id ? '✓ ' : ''}${customer.name} · ${customer.phone}`} style={directCustomerId === customer.id ? undefined : { backgroundColor: theme.secondaryAction }} disabled={busy} onPress={() => {
                 setDirectCustomerId(customer.id);
                 setDirectRiderId(userById.get(customer.id)?.assignedRiderId ?? '');
                 setDirectReason('');
@@ -469,24 +479,24 @@ export default function AdminRoutesScreen() {
                 <Text>Current rider: {riders.find((rider) => rider._id === directCustomerRecord?.assignedRiderId)?.name ?? (directCustomerRecord?.assignedRiderId ? 'Inactive or unavailable rider' : 'None')}</Text>
                 {directCustomerRecord?.assignedRouteId ? <Text>Current delivery route: {routes.find((route) => route.id === directCustomerRecord.assignedRouteId)?.name ?? 'Unavailable route'}</Text> : null}
                 <Text>Select an active rider or clear the direct rider assignment</Text>
-                <ActionButton title={`${directRiderId === '' ? '✓ ' : ''}No direct rider`} style={directRiderId === '' ? undefined : styles.secondary} disabled={busy} onPress={() => setDirectRiderId('')} />
-                {activeRiders.map((rider) => <ActionButton key={rider._id} title={`${directRiderId === rider._id ? '✓ ' : ''}${rider.name} · ${rider.phone}`} style={directRiderId === rider._id ? undefined : styles.secondary} disabled={busy} onPress={() => setDirectRiderId(rider._id)} />)}
+                <ActionButton title={`${directRiderId === '' ? '✓ ' : ''}No direct rider`} style={directRiderId === '' ? undefined : { backgroundColor: theme.secondaryAction }} disabled={busy} onPress={() => setDirectRiderId('')} />
+                {activeRiders.map((rider) => <ActionButton key={rider._id} title={`${directRiderId === rider._id ? '✓ ' : ''}${rider.name} · ${rider.phone}`} style={directRiderId === rider._id ? undefined : { backgroundColor: theme.secondaryAction }} disabled={busy} onPress={() => setDirectRiderId(rider._id)} />)}
                 <Text style={{ color: theme.textSecondary }}>
                   {directRiderId
                     ? 'Saving assigns this customer directly to the selected rider and clears any delivery route and stop order.'
-                    : 'Saving removes the direct rider assignment and leaves the customer unassigned. The backend will not select another delivery route.'}
+                    : 'Saving removes the direct rider assignment and leaves the customer unassigned. No other delivery route will be selected automatically.'}
                 </Text>
                 <TextInput value={directReason} onChangeText={setDirectReason} placeholder="Reason for assignment changes" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border }]} />
                 <View style={styles.switchRow}><Text style={styles.grow}>Confirm changes on a started route</Text><Switch value={directConfirmStartedRoute} onValueChange={setDirectConfirmStartedRoute} disabled={busy} /></View>
               </> : null}
-              {error ? <StatePanel kind="error" title="Assignment was not saved" message={error} /> : null}
+              {error ? <Text accessibilityRole="alert" style={{ color: theme.danger }}>{error}</Text> : null}
               <View style={styles.formActions}>
                 <ActionButton title="Cancel" disabled={busy} onPress={closeEditors} style={styles.cancelButton} />
                 <ActionButton title={busy ? 'Saving…' : 'Save assignment'} disabled={busy || !directCustomerId} onPress={() => void saveDirectAssignment()} />
               </View>
             </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </AppScreen>
   );
@@ -498,9 +508,10 @@ const styles = StyleSheet.create({
   sectionHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.two },
   card: { padding: Spacing.three, borderWidth: 1, borderRadius: 14, gap: Spacing.two },
   input: { minHeight: 46, borderWidth: 1, borderRadius: 10, paddingHorizontal: Spacing.three },
-  modalBackdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.45)' },
+  modalBackdrop: { flex: 1, justifyContent: 'flex-end' },
   modalCard: { maxHeight: '92%', borderTopLeftRadius: 20, borderTopRightRadius: 20, borderWidth: 1, padding: Spacing.three, gap: Spacing.two },
-  modalHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.two },
+  modalHeader: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: Spacing.two },
+  modalTitle: { flex: 1, flexShrink: 1 },
   closeButton: { minHeight: 40, alignSelf: 'auto' },
   form: { gap: Spacing.two, paddingBottom: Spacing.three },
   formActions: { flexDirection: 'row', gap: Spacing.two },
@@ -510,5 +521,4 @@ const styles = StyleSheet.create({
   stopRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.one },
   stopName: { flex: 1 },
   orderButton: { minHeight: 38, paddingHorizontal: Spacing.two },
-  secondary: { backgroundColor: '#52606D' },
 });

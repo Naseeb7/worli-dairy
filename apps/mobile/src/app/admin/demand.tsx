@@ -51,8 +51,7 @@ export default function AdminDemandScreen() {
 
   return (
     <AppScreen scroll={false}>
-      <Text variant="title">Tomorrow demand</Text>
-      {loading ? <StatePanel kind="loading" title="Loading demand" message="Fetching the backend demand sheet." /> : null}
+      {loading ? <StatePanel kind="loading" title="Loading demand" message="Preparing the demand sheet." /> : null}
       {!loading && error ? <StatePanel kind="error" title="Demand could not load" message={error} /> : null}
       {!loading && error ? <ActionButton title="Try again" onPress={() => void load()} /> : null}
       {!loading && !error && demand ? (
@@ -65,11 +64,11 @@ export default function AdminDemandScreen() {
             {demand.generatedAt ? <Text>Generated at: {new Date(demand.generatedAt).toLocaleString()}</Text> : null}
           </View>
           {!demand.ready ? (
-            <StatePanel title="Demand quantities unavailable" message="The backend has not marked this demand sheet ready. Product totals and skipped counts are not shown until the backend reports them ready." />
+            <StatePanel title="Demand quantities unavailable" message="This demand sheet is not ready yet. Product totals and skipped counts will appear when processing is complete." />
           ) : (
             <>
               <Text variant="heading">Product demand</Text>
-              {demand.products.length === 0 ? <StatePanel title="No product demand returned" message="The completed backend demand sheet contains no product rows." /> : demand.products.map((product) => (
+              {demand.products.length === 0 ? <StatePanel title="No product demand" message="There are no product quantities on this demand sheet." /> : demand.products.map((product) => (
                 <View key={`${product.productId}:${product.productQuantity}:${product.productUnit}`} style={[styles.row, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
                   <Text variant="heading">{product.productName}</Text>
                   <Text>{product.quantity} packs · {product.productQuantity} {product.productUnit} per pack</Text>

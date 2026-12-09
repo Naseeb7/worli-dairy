@@ -14,6 +14,7 @@ import { listPendingDeliveryReviews, reviewDeliveryAction, type AdminDeliveryRev
 import { DeliveryActionHistory } from '@/features/admin/delivery-action-history';
 import { formatRupees } from '@/features/consumer/format';
 import { useTheme } from '@/hooks/use-theme';
+import { displayLabel } from '@/features/display-labels';
 
 type PendingDecision = { orderId: string; decision: AdminReviewDecision };
 
@@ -79,8 +80,8 @@ export default function AdminReviews() {
       const refreshed = await refreshAfterMutation();
       if (refreshed) {
         setFeedback(response.replayed
-          ? 'The backend replayed the review response. The pending queue now reflects a fresh backend read.'
-          : 'Review response received. The pending queue now reflects a fresh backend read.');
+          ? 'This review was already recorded. The pending list has been refreshed.'
+          : 'Review saved. The pending list has been refreshed.');
       }
     } catch (cause) {
       if (isUnauthorizedError(cause)) signOut();
@@ -88,7 +89,7 @@ export default function AdminReviews() {
       if (cause instanceof ApiClientError && cause.status === 409) {
         try {
           setReviews(await fetchReviews());
-          setError(`${message} The pending queue was refreshed to show the current backend state.`);
+          setError(`${message} The pending list was refreshed to show the latest status.`);
         } catch (refreshCause) {
           if (isUnauthorizedError(refreshCause)) signOut();
           setError(`${message} The queue could not be refreshed${refreshCause instanceof Error ? `: ${refreshCause.message}` : '.'}`);
@@ -103,13 +104,12 @@ export default function AdminReviews() {
 
   return (
     <AppScreen scroll={false}>
-      <Text variant="title">Delivery reviews</Text>
-      <Text style={{ color: theme.textSecondary }}>Review pending actions using the backend record and audit history.</Text>
+      <Text style={{ color: theme.textSecondary }}>Review the recorded delivery details and action history.</Text>
       {loading ? <StatePanel kind="loading" title="Loading reviews" message="Fetching pending delivery actions." /> : null}
       {error ? <StatePanel kind="error" title="Review needs attention" message={error} /> : null}
       {feedback ? <StatePanel kind="success" title="Review update" message={feedback} /> : null}
       {!loading ? <ScrollView refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />} contentContainerStyle={styles.list}>
-        {reviews.length === 0 && !error ? <StatePanel title="No pending reviews" message="The backend returned no actions awaiting review." /> : null}
+        {reviews.length === 0 && !error ? <StatePanel title="No pending reviews" message="There are no delivery actions waiting for review." /> : null}
         {reviews.map(({ action, order }) => {
           const reason = reasons[action.orderId] ?? '';
           const activeConfirmation = confirmation?.orderId === action.orderId;
@@ -119,7 +119,7 @@ export default function AdminReviews() {
               <Text variant="heading">{order ? order.customer.name : 'Order details unavailable'}</Text>
               <Text>Order {action.orderId} · {action.outcome === 'delivered' ? 'Delivered' : 'Not delivered'}</Text>
               <Text variant="caption" style={{ color: theme.textSecondary }}>Action {action.id}</Text>
-              <Text>Action status: {action.status.replaceAll('_', ' ')}</Text>
+              <Text>Action status: {displayLabel(action.status)}</Text>
               {order ? <>
                 {order.customer.phone ? <Text>Phone: {order.customer.phone}</Text> : null}
                 {order.customer.address ? <Text>Address: {order.customer.address}</Text> : null}
@@ -129,7 +129,7 @@ export default function AdminReviews() {
                   {item.productName} · {item.subscriptionQuantity} × {item.productQuantity} {item.productUnit}
                 </Text>)}
               </> : <Text style={{ color: theme.textSecondary }}>The review response has no associated order details. Action history remains available by order ID.</Text>}
-              {action.reason ? <Text>Rider reason: {action.reason}</Text> : null}
+              {action.reason ? <Text>Rider reason: {displayLabel(action.reason)}</Text> : null}
               {action.riderId ? <Text variant="caption" style={{ color: theme.textSecondary }}>Rider ID: {action.riderId}</Text> : null}
               <Text variant="caption" style={{ color: theme.textSecondary }}>Server received: {new Date(action.serverReceivedAt).toLocaleString()}</Text>
               {action.deviceTimestamp ? <Text variant="caption" style={{ color: theme.textSecondary }}>Device timestamp: {new Date(action.deviceTimestamp).toLocaleString()}</Text> : null}

@@ -79,17 +79,16 @@ export default function AdminRewardsScreen() {
     try {
       const saved = await updateAdminRewardConfiguration(accessToken, milestones);
       setConfiguration(saved); setDraft(draftsFromConfiguration(saved));
-      setSuccess('Reward milestone configuration saved by the backend.');
+      setSuccess('Reward milestone settings saved.');
     } catch (cause) {
       if (isUnauthorizedError(cause)) signOut();
       setError(cause instanceof Error ? cause.message : 'Could not save reward configuration.');
     } finally { setBusy(false); }
   }
 
-  if (loading) return <AppScreen><StatePanel kind="loading" title="Loading rewards configuration" message="Getting the configured milestones from the backend." /></AppScreen>;
+  if (loading) return <AppScreen><StatePanel kind="loading" title="Loading rewards configuration" message="Getting the configured milestones." /></AppScreen>;
   return <AppScreen>
-    <Text variant="title">Reward configuration</Text>
-    <Text style={{ color: theme.textSecondary }}>Supported rewards are wallet credits only. Backend configuration controls eligibility and award processing.</Text>
+    <Text style={{ color: theme.textSecondary }}>Available rewards are wallet credits. Eligibility and crediting follow the configured milestone rules.</Text>
     {error ? <StatePanel kind="error" title="Reward configuration needs attention" message={error} /> : null}
     {success ? <StatePanel kind="success" title="Configuration saved" message={success} /> : null}
     {configuration ? <Text>Configuration revision: {configuration.revision}</Text> : null}

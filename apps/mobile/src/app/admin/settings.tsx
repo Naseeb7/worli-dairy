@@ -1,9 +1,10 @@
-import { useCallback, useState } from 'react';
-import { useFocusEffect } from 'expo-router';
-import { StyleSheet, TextInput, View } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { Alert, StyleSheet, View } from 'react-native';
+import { usePreventRemove } from 'expo-router';
 
 import { ActionButton } from '@/components/ui/action-button';
 import { AppScreen } from '@/components/ui/app-screen';
+import { BusinessTimeField } from '@/components/ui/business-time-field';
 import { StatePanel } from '@/components/ui/state-panel';
 import { Text } from '@/components/ui/text';
 import { Spacing } from '@/constants/theme';
@@ -16,85 +17,108 @@ function isBusinessTime(value: string): boolean {
   return /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
 }
 
+function effectiveValues(settings: AdminBusinessSettings) {
+  return settings.pendingRevision ?? settings;
+}
+
 export default function AdminSettingsScreen() {
   const theme = useTheme();
   const { accessToken, signOut } = useSession();
   const [settings, setSettings] = useState<AdminBusinessSettings | null>(null);
   const [subscriptionCutoff, setSubscriptionCutoff] = useState('');
   const [riderLockout, setRiderLockout] = useState('');
+  const [savedValues, setSavedValues] = useState<{ subscriptionCutoff: string; riderLockout: string } | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
+  const hasUnsavedChanges = Boolean(savedValues
+    && (subscriptionCutoff !== savedValues.subscriptionCutoff || riderLockout !== savedValues.riderLockout));
+
   const load = useCallback(async () => {
-    if (!accessToken) { setLoading(false); setError('An Admin session is required.'); return; }
+    if (!accessToken) { setLoading(false); setError('Sign in with an Admin account to view business settings.'); return; }
     setLoading(true); setError('');
     try {
       const current = await getAdminBusinessSettings(accessToken);
+      const values = effectiveValues(current);
       setSettings(current);
-      setSubscriptionCutoff(current.subscriptionCutoff);
-      setRiderLockout(current.riderLockout);
+      setSubscriptionCutoff(values.subscriptionCutoff);
+      setRiderLockout(values.riderLockout);
+      setSavedValues({ subscriptionCutoff: values.subscriptionCutoff, riderLockout: values.riderLockout });
     } catch (cause) {
       if (isUnauthorizedError(cause)) signOut();
-      setError(cause instanceof Error ? cause.message : 'Could not load business settings.');
+      setError(cause instanceof Error ? cause.message : 'Could not load business settings. Try again.');
     } finally { setLoading(false); }
   }, [accessToken, signOut]);
 
-  useFocusEffect(useCallback(() => { void load(); }, [load]));
+  useEffect(() => { void load(); }, [load]);
+
+  usePreventRemove(hasUnsavedChanges && !busy, ({ repeat }) => {
+      Alert.alert('Discard unsaved changes?', 'Your business settings edits have not been saved.', [
+        { text: 'Keep editing', style: 'cancel' },
+        { text: 'Discard and leave', style: 'destructive', onPress: () => { setSavedValues({ subscriptionCutoff, riderLockout }); repeat(); } },
+      ]);
+  });
 
   async function save() {
     if (!accessToken || busy) return;
     if (!isBusinessTime(subscriptionCutoff) || !isBusinessTime(riderLockout)) {
-      setError('Enter both times in 24-hour HH:mm format.'); return;
+      setError('Choose valid times for both fields.'); return;
     }
     setBusy(true); setError(''); setSuccess('');
     try {
       const updated = await updateAdminBusinessSettings(accessToken, { subscriptionCutoff, riderLockout });
+      const values = effectiveValues(updated);
       setSettings(updated);
-      setSubscriptionCutoff(updated.subscriptionCutoff);
-      setRiderLockout(updated.riderLockout);
-      setSuccess('Settings saved. The backend response is now displayed below.');
+      setSubscriptionCutoff(values.subscriptionCutoff);
+      setRiderLockout(values.riderLockout);
+      setSavedValues({ subscriptionCutoff: values.subscriptionCutoff, riderLockout: values.riderLockout });
+      setSuccess(updated.pendingRevision
+        ? `Saved. The new times take effect ${new Date(updated.pendingRevision.effectiveAt).toLocaleString('en-IN', { timeZone: updated.pendingRevision.timezone })}.`
+        : 'Business settings saved.');
     } catch (cause) {
       if (isUnauthorizedError(cause)) signOut();
-      setError(cause instanceof Error ? cause.message : 'Business settings could not be saved.');
+      setError(cause instanceof Error ? cause.message : 'Settings could not be saved. Check your connection and try again.');
     } finally { setBusy(false); }
   }
 
   if (loading) return <AppScreen><StatePanel kind="loading" title="Loading business settings" message="Getting configured delivery cutoffs." /></AppScreen>;
-  const timezoneLabel = settings?.timezone === 'Asia/Kolkata' ? 'IST (Asia/Kolkata)' : settings?.timezone ?? 'timezone unavailable';
+  const timezone = settings?.timezone ?? '';
+  const timezoneLabel = timezone === 'Asia/Kolkata' ? 'IST (Asia/Kolkata)' : timezone || 'timezone unavailable';
+
   return <AppScreen>
-    <Text variant="title">Business settings</Text>
-    <Text style={{ color: theme.textSecondary }}>These values configure backend cutoff and lockout behavior. The backend remains authoritative for enforcement.</Text>
-    {error ? <StatePanel kind="error" title="Settings need attention" message={error} /> : null}
-    {success ? <StatePanel kind="success" title="Settings saved" message={success} /> : null}
+    <Text style={{ color: theme.textSecondary }}>Times use the configured business timezone. These settings control delivery-change cutoffs and Rider lockout.</Text>
     {settings ? <>
       <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
-        <Text variant="heading">Current configured times · {timezoneLabel}</Text>
-        <Text>Consumer delivery-change cutoff: {settings.subscriptionCutoff} {timezoneLabel}</Text>
-        <Text>Rider lockout: {settings.riderLockout} {timezoneLabel}</Text>
-        <Text>Timezone returned by backend: {settings.timezone}</Text>
+        <Text variant="heading">Active settings · {timezoneLabel}</Text>
+        <Text>Consumer delivery-change cutoff: {settings.subscriptionCutoff}</Text>
+        <Text>Rider lockout: {settings.riderLockout}</Text>
       </View>
-      {settings.pendingRevision ? <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
-        <Text variant="heading">Pending settings revision {settings.pendingRevision.revision}</Text>
+      {settings.pendingRevision ? <View style={[styles.card, { backgroundColor: theme.backgroundSelected, borderColor: theme.border }]}>
+        <Text variant="heading">Pending settings · Revision {settings.pendingRevision.revision}</Text>
         <Text>Effective at: {new Date(settings.pendingRevision.effectiveAt).toLocaleString('en-IN', { timeZone: settings.pendingRevision.timezone })}</Text>
-        <Text>Delivery-change cutoff: {settings.pendingRevision.subscriptionCutoff} {settings.pendingRevision.timezone}</Text>
-        <Text>Rider lockout: {settings.pendingRevision.riderLockout} {settings.pendingRevision.timezone}</Text>
+        <Text>Consumer delivery-change cutoff: {settings.pendingRevision.subscriptionCutoff}</Text>
+        <Text>Rider lockout: {settings.pendingRevision.riderLockout}</Text>
+        <Text>Timezone: {settings.pendingRevision.timezone}</Text>
       </View> : null}
       <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
-        <Text variant="heading">Update cutoff and lockout times</Text>
-        <Text>Enter 24-hour HH:mm values in the configured backend timezone ({timezoneLabel}). These changes do not change the timezone.</Text>
-        <Text>Consumer delivery-change cutoff</Text>
-        <TextInput accessibilityLabel="Consumer delivery-change cutoff in HH:mm" value={subscriptionCutoff} onChangeText={setSubscriptionCutoff} placeholder="HH:mm" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, borderColor: theme.border }]} />
-        <Text>Rider lockout</Text>
-        <TextInput accessibilityLabel="Rider lockout in HH:mm" value={riderLockout} onChangeText={setRiderLockout} placeholder="HH:mm" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, borderColor: theme.border }]} />
-        <ActionButton title={busy ? 'Saving…' : 'Save business settings'} disabled={busy} onPress={() => void save()} />
+        <Text variant="heading">Update cutoff and lockout</Text>
+        <Text>Choose 24-hour times in {timezoneLabel}. Scheduled changes take effect at the time shown above.</Text>
+        <BusinessTimeField label="Consumer delivery-change cutoff" value={subscriptionCutoff} onChange={setSubscriptionCutoff} />
+        <BusinessTimeField label="Rider lockout" value={riderLockout} onChange={setRiderLockout} />
+        {error ? <Text accessibilityRole="alert" style={{ color: theme.danger }}>{error}</Text> : null}
+        {success ? <StatePanel kind="success" title="Settings saved" message={success} /> : null}
+        <ActionButton title={busy ? 'Saving…' : hasUnsavedChanges ? 'Save business settings' : success ? 'Saved' : 'Save business settings'} disabled={busy || !hasUnsavedChanges} onPress={() => void save()} />
+        <ActionButton title="Reload settings" disabled={busy || hasUnsavedChanges} style={{ backgroundColor: theme.secondaryAction }} onPress={() => void load()} />
       </View>
-    </> : <StatePanel kind="error" title="Settings unavailable" message="No business settings were returned." />}
+    </> : <>
+      <StatePanel kind="error" title="Business settings unavailable" message={error || 'No business settings were returned.'} />
+      <ActionButton title="Try again" disabled={loading} onPress={() => void load()} />
+    </>}
   </AppScreen>;
 }
 
 const styles = StyleSheet.create({
   card: { padding: Spacing.three, borderWidth: 1, borderRadius: 14, gap: Spacing.two },
-  input: { minHeight: 48, borderWidth: 1, borderRadius: 10, paddingHorizontal: Spacing.three },
 });

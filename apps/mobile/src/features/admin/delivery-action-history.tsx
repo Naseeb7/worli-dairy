@@ -9,6 +9,7 @@ import { Spacing } from '@/constants/theme';
 import { isUnauthorizedError } from '@/features/auth/api';
 import { useSession } from '@/features/auth/session-context';
 import { useTheme } from '@/hooks/use-theme';
+import { displayLabel } from '@/features/display-labels';
 import { listDeliveryActionHistory } from './api';
 
 export function DeliveryActionHistory({ orderId }: { orderId: string }) {
@@ -54,12 +55,12 @@ export function DeliveryActionHistory({ orderId }: { orderId: string }) {
           {loading ? <ActivityIndicator color={theme.primary} /> : null}
           {error ? <StatePanel kind="error" title="History could not load" message={error} /> : null}
           {error ? <ActionButton title="Try again" onPress={() => void loadHistory()} /> : null}
-          {!loading && loaded && actions.length === 0 ? <StatePanel title="No delivery actions" message="The backend returned no action history for this order." /> : null}
+          {!loading && loaded && actions.length === 0 ? <StatePanel title="No delivery actions" message="There is no action history for this order yet." /> : null}
           {actions.map((action) => (
             <View key={action.id} style={[styles.action, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
               <Text variant="caption" style={{ color: theme.textSecondary }}>Action {action.id} · source {action.source}</Text>
-              <Text variant="heading">{action.outcome === 'delivered' ? 'Delivered' : 'Not delivered'} · {action.status.replaceAll('_', ' ')}</Text>
-              {action.reason ? <Text>Reason: {action.reason}</Text> : null}
+              <Text variant="heading">{action.outcome === 'delivered' ? 'Delivered' : 'Not delivered'} · {displayLabel(action.status)}</Text>
+              {action.reason ? <Text>Reason: {displayLabel(action.reason)}</Text> : null}
               <Text variant="caption" style={{ color: theme.textSecondary }}>Received: {formatTimestamp(action.serverReceivedAt)}</Text>
               {action.deviceTimestamp ? <Text variant="caption" style={{ color: theme.textSecondary }}>Device timestamp: {formatTimestamp(action.deviceTimestamp)}</Text> : null}
               {action.effectiveAt ? <Text variant="caption" style={{ color: theme.textSecondary }}>Effective: {formatTimestamp(action.effectiveAt)}</Text> : null}

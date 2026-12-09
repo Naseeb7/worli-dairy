@@ -13,6 +13,7 @@ import { cancelOrder, getAdminBusinessSettings, listOrdersForDate } from '@/feat
 import { DeliveryActionHistory } from '@/features/admin/delivery-action-history';
 import { formatRupees, isValidDate } from '@/features/consumer/format';
 import { useTheme } from '@/hooks/use-theme';
+import { displayLabel } from '@/features/display-labels';
 import { addBusinessCalendarDays, businessDateAt } from '@/features/business-date';
 import { DateField } from '@/components/ui/date-field';
 
@@ -100,7 +101,7 @@ export default function AdminOrders() {
       } else if (refreshedOrder.status === 'cancelled') {
         setFeedback(`Order status refreshed as cancelled${refreshedOrder.cancellationReason ? ` · ${refreshedOrder.cancellationReason}` : ''}.`);
       } else {
-        setFeedback(`Cancellation request was accepted; refreshed order status is ${refreshedOrder.status}.`);
+        setFeedback(`Cancellation request was accepted. Refreshed status: ${displayLabel(refreshedOrder.status)}.`);
       }
     } catch (cause) {
       if (isUnauthorizedError(cause)) signOut();
@@ -112,22 +113,21 @@ export default function AdminOrders() {
 
   return (
     <AppScreen scroll={false}>
-      <Text variant="title">Orders</Text>
-      <Text style={{ color: theme.textSecondary }}>Select a delivery date explicitly. The device date is not assumed to match the backend business date.</Text>
+      <Text style={{ color: theme.textSecondary }}>Select a delivery date to view orders for that day.</Text>
       <View style={styles.dateRow}>
         <DateField label="Delivery date" value={deliveryDate} onChange={setDeliveryDate} allowPast />
         <ActionButton title={loading ? 'Loading…' : 'Load date'} disabled={loading || refreshing} onPress={() => void loadOrders(deliveryDate.trim())} />
       </View>
       {businessDateError ? <StatePanel kind="error" title="Business date unavailable" message={`${businessDateError} You can still select another date.`} /> : null}
       {deliveryDate.length > 0 && !isValidDate(deliveryDate.trim()) ? <Text style={{ color: theme.danger }}>Enter an existing calendar date as YYYY-MM-DD.</Text> : null}
-      {loadedDate ? <Text style={{ color: theme.textSecondary }}>Showing backend orders for {loadedDate}.</Text> : null}
+      {loadedDate ? <Text style={{ color: theme.textSecondary }}>Orders for {loadedDate}</Text> : null}
       {error ? <StatePanel kind="error" title="Order request needs attention" message={error} /> : null}
       {feedback ? <StatePanel kind="success" title="Order update" message={feedback} /> : null}
       {!loadedDate && !loading ? <StatePanel title="Choose a delivery date" message="Orders load only after you enter and submit a valid YYYY-MM-DD date." /> : null}
       {loading ? <StatePanel kind="loading" title="Loading orders" message={`Fetching orders for ${deliveryDate}.`} /> : null}
       {loadedDate && !loading ? (
-        <ScrollView refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void loadOrders(loadedDate, true)} />} contentContainerStyle={styles.list}>
-          {orders.length === 0 ? <StatePanel title="No orders for this date" message="The backend returned an empty order list for the selected delivery date." /> : null}
+        <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void loadOrders(loadedDate, true)} />} contentContainerStyle={styles.list}>
+          {orders.length === 0 ? <StatePanel title="No orders for this date" message="There are no orders for the selected delivery date." /> : null}
           {orders.map((order) => {
             const expanded = expandedOrderId === order.id;
             const canRequestCancellation =
@@ -138,7 +138,7 @@ export default function AdminOrders() {
                 <View style={styles.row}>
                   <View style={styles.grow}>
                     <Text variant="heading">Order {order.id}</Text>
-                    <Text>{order.status}{order.deliveryStatus ? ` · ${order.deliveryStatus.replaceAll('_', ' ')}` : ''}</Text>
+                    <Text>{displayLabel(order.status)}{order.deliveryStatus ? ` · ${displayLabel(order.deliveryStatus)}` : ''}</Text>
                   </View>
                   <Text style={{ color: theme.primary, fontWeight: '700' }}>{formatRupees(order.totalAmountPaise)}</Text>
                 </View>
@@ -161,9 +161,9 @@ export default function AdminOrders() {
                   {order.cancellationReason ? <Text>Cancellation reason: {order.cancellationReason}</Text> : null}
                   {order.cancelledAt ? <Text>Cancelled at {new Date(order.cancelledAt).toLocaleString()}</Text> : null}
                   <DeliveryActionHistory orderId={order.id} />
-                  {canRequestCancellation ? <View style={styles.cancel}>
+                  {canRequestCancellation ? <View style={[styles.cancel, { borderTopColor: theme.border }]}>
                     <Text variant="heading">Cancel scheduled order</Text>
-                    <Text style={{ color: theme.textSecondary }}>The backend decides whether this order is eligible for cancellation.</Text>
+                    <Text style={{ color: theme.textSecondary }}>Cancellation is available only for eligible scheduled orders.</Text>
                     <TextInput
                       accessibilityLabel={`Cancellation reason for order ${order.id}`}
                       maxLength={500}
@@ -203,6 +203,6 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', gap: Spacing.two, alignItems: 'center' },
   grow: { flex: 1, gap: Spacing.one },
   details: { gap: Spacing.two },
-  cancel: { borderTopWidth: 1, borderTopColor: '#DDE4DE', paddingTop: Spacing.three, gap: Spacing.two },
+  cancel: { borderTopWidth: 1, paddingTop: Spacing.three, gap: Spacing.two },
   confirm: { gap: Spacing.two },
 });

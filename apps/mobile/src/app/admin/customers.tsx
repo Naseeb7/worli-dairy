@@ -44,13 +44,12 @@ export default function AdminCustomersScreen() {
 
   return (
     <AppScreen scroll={false}>
-      <Text variant="title">Customers</Text>
       {loading ? <StatePanel kind="loading" title="Loading customers" message="Fetching the Admin customer list." /> : null}
       {!loading && error ? <StatePanel kind="error" title="Customers could not load" message={error} /> : null}
       {!loading && error ? <ActionButton title="Try again" onPress={() => void load()} /> : null}
       {!loading && !error ? (
         <ScrollView refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />} contentContainerStyle={styles.list}>
-          {customers.length === 0 ? <StatePanel title="No customers" message="The backend returned no Consumer accounts." /> : customers.map((customer) => (
+          {customers.length === 0 ? <StatePanel title="No customers" message="No Consumer accounts were found." /> : customers.map((customer) => (
             <Link key={customer.id} href={{ pathname: '/admin/customer/[id]', params: { id: customer.id } } as unknown as Href} asChild>
               <ActionButton title="View customer" style={StyleSheet.flatten([styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }])}>
                 <View style={styles.cardContent}>
