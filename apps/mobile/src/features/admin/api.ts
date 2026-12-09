@@ -179,9 +179,9 @@ export async function getRouteDeliveryStatus(accessToken: string): Promise<Admin
   return response.data;
 }
 
-/** Backend product routes return the existing mobile Product shape; the list endpoint includes active products only. */
+/** Admin listing includes active and inactive products; public catalogue reads remain active-only. */
 export async function listAdminProducts(accessToken: string): Promise<Product[]> {
-  const response = await apiRequest<Product[]>('/products', { accessToken });
+  const response = await apiRequest<Product[]>('/admin/products', { accessToken });
   return response.data;
 }
 

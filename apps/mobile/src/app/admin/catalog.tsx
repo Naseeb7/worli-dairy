@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
-import { RefreshControl, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, Modal, Platform, RefreshControl, ScrollView, StyleSheet, Switch, TextInput, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 
 import { ActionButton } from '@/components/ui/action-button';
@@ -14,6 +14,7 @@ import { createAdminProduct, listAdminProducts, updateAdminProduct, type AdminPr
 import type { Product } from '@/features/consumer/types';
 import { formatRupees } from '@/features/consumer/format';
 import { useTheme } from '@/hooks/use-theme';
+import { NotificationViewport, useNotification } from '@/components/ui/notification-popup';
 
 function priceToPaise(value: string): number | null {
   const normalized = value.trim();
@@ -25,36 +26,37 @@ function priceToPaise(value: string): number | null {
 
 export default function AdminCatalogScreen() {
   const theme = useTheme();
+  const { showNotification } = useNotification();
   const { accessToken, signOut } = useSession();
   const [products, setProducts] = useState<Product[]>([]);
   const [selected, setSelected] = useState<Product | null>(null);
+  const [formVisible, setFormVisible] = useState(false);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [price, setPrice] = useState('');
   const [quantity, setQuantity] = useState('1');
   const [unit, setUnit] = useState('');
   const [isActive, setIsActive] = useState(true);
-  const [lastSaved, setLastSaved] = useState<Product | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [formError, setFormError] = useState('');
 
   const load = useCallback(async (pull = false) => {
     if (!accessToken) {
-      setError('An Admin session is required to load products.');
+      setLoadError('An Admin session is required to load products.');
       setLoading(false);
       return;
     }
     if (pull) setRefreshing(true); else setLoading(true);
-    setError('');
+    setLoadError('');
     try {
       setProducts(await listAdminProducts(accessToken));
     } catch (cause) {
       if (isUnauthorizedError(cause)) signOut();
-      setError(cause instanceof Error ? cause.message : 'Could not load products.');
+      setLoadError(cause instanceof Error ? cause.message : 'Could not load products.');
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -63,7 +65,8 @@ export default function AdminCatalogScreen() {
 
   useFocusEffect(useCallback(() => { void load(); }, [load]));
 
-  function resetForm() {
+  function resetForm(open = false) {
+    setFormVisible(open);
     setSelected(null);
     setName('');
     setDescription('');
@@ -71,9 +74,7 @@ export default function AdminCatalogScreen() {
     setQuantity('1');
     setUnit('');
     setIsActive(true);
-    setError('');
-    setNotice('');
-    setLastSaved(null);
+    setFormError('');
   }
 
   function editProduct(product: Product) {
@@ -84,9 +85,8 @@ export default function AdminCatalogScreen() {
     setQuantity(String(product.quantity));
     setUnit(product.unit);
     setIsActive(product.isActive);
-    setError('');
-    setNotice('');
-    setLastSaved(null);
+    setFormError('');
+    setFormVisible(true);
   }
 
   async function submit() {
@@ -95,32 +95,30 @@ export default function AdminCatalogScreen() {
     const normalizedUnit = unit.trim();
     const pricePaise = priceToPaise(price);
     const parsedQuantity = Number(quantity);
-    if (!normalizedName) { setError('Product name is required.'); return; }
-    if (!normalizedUnit) { setError('Product unit is required.'); return; }
-    if (pricePaise === null) { setError('Enter a positive price with up to two decimal places.'); return; }
-    if (!Number.isSafeInteger(parsedQuantity) || parsedQuantity < 1) { setError('Pack quantity must be a positive whole number.'); return; }
-    if (!accessToken) { setError('An Admin session is required to save products.'); return; }
+    if (!normalizedName) { setFormError('Product name is required.'); return; }
+    if (!normalizedUnit) { setFormError('Product unit is required.'); return; }
+    if (pricePaise === null) { setFormError('Enter a positive price with up to two decimal places.'); return; }
+    if (!Number.isSafeInteger(parsedQuantity) || parsedQuantity < 1) { setFormError('Pack quantity must be a positive whole number.'); return; }
+    if (!accessToken) { setFormError('An Admin session is required to save products.'); return; }
 
-    const input: AdminProductInput = { name: normalizedName, description: description.trim(), pricePaise, quantity: parsedQuantity, unit: normalizedUnit, isActive };
+    const editing = selected !== null;
+    const input: AdminProductInput = { name: normalizedName, description: description.trim(), pricePaise, quantity: parsedQuantity, unit: normalizedUnit, isActive: editing ? isActive : true };
     busyRef.current = true;
     setBusy(true);
-    setError('');
-    setNotice('');
-    setLastSaved(null);
+    setFormError('');
     try {
       const saved = selected
         ? await updateAdminProduct(accessToken, selected._id, input)
         : await createAdminProduct(accessToken, input);
       setProducts((current) => {
         const remaining = current.filter((product) => product._id !== saved._id);
-        return saved.isActive ? [...remaining, saved].sort((left, right) => left.name.localeCompare(right.name)) : remaining;
+        return [...remaining, saved].sort((left, right) => left.name.localeCompare(right.name));
       });
       resetForm();
-      setLastSaved(saved);
-      setNotice(`${saved.name} saved by the backend as ${saved.isActive ? 'active' : 'inactive'}.`);
+      showNotification({ kind: 'success', title: editing ? 'Product updated' : 'Product added', message: `${saved.name} is ${saved.isActive ? 'active' : 'inactive'} as confirmed by the backend.` });
     } catch (cause) {
       if (isUnauthorizedError(cause)) signOut();
-      setError(cause instanceof ApiClientError && cause.response?.error.code === 'PRODUCT_EXISTS'
+      setFormError(cause instanceof ApiClientError && cause.response?.error.code === 'PRODUCT_EXISTS'
         ? 'A product with this name already exists.'
         : cause instanceof Error ? cause.message : 'Could not save product changes.');
     } finally {
@@ -135,9 +133,10 @@ export default function AdminCatalogScreen() {
         <Text variant="title">Product catalogue</Text>
         <Text style={{ color: theme.textSecondary }}>Manage products using the Admin product endpoints. Price is entered in rupees and sent as paise.</Text>
         {loading ? <StatePanel kind="loading" title="Loading products" message="Fetching products available in the catalogue." /> : null}
-        {!loading && error && products.length === 0 ? <StatePanel kind="error" title="Products could not load" message={error} /> : null}
-        {!loading && error && products.length === 0 ? <ActionButton title="Try again" onPress={() => void load()} /> : null}
-        {!loading && !error && products.length === 0 ? <StatePanel title="No active products" message="The backend returned no products from its active-products catalogue." /> : null}
+        {!loading && loadError ? <StatePanel kind="error" title="Products could not load" message={loadError} /> : null}
+        {!loading && loadError ? <ActionButton title="Try again" onPress={() => void load()} /> : null}
+        {!loading && !loadError && products.length === 0 ? <StatePanel title="No products" message="The backend returned no products." /> : null}
+        {!loading ? <ActionButton title="Add product" disabled={busy} onPress={() => resetForm(true)} /> : null}
         {!loading && products.length > 0 ? (
           <View style={styles.list}>
           {products.map((product) => (
@@ -146,27 +145,42 @@ export default function AdminCatalogScreen() {
               <Text>{product.quantity} {product.unit} · {formatRupees(product.pricePaise)}</Text>
               {product.description ? <Text>{product.description}</Text> : null}
               <Text>Status: {product.isActive ? 'Active' : 'Inactive'}</Text>
-              <ActionButton title="Edit product" onPress={() => editProduct(product)} />
+              <ActionButton title="Edit product" disabled={busy} onPress={() => editProduct(product)} />
             </View>
           ))}
           </View>
         ) : null}
-        <View style={styles.form}>
-        <Text variant="heading">{selected ? `Edit ${selected.name}` : 'Add product'}</Text>
-        {selected ? <ActionButton title="Add a different product" onPress={resetForm} /> : null}
-        <TextInput accessibilityLabel="Product name" value={name} onChangeText={setName} placeholder="Name" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border }]} />
-        <TextInput accessibilityLabel="Product description" value={description} onChangeText={setDescription} placeholder="Description" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border }]} />
-        <TextInput accessibilityLabel="Product price in rupees" keyboardType="decimal-pad" value={price} onChangeText={setPrice} placeholder="Price in rupees" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border }]} />
-        <TextInput accessibilityLabel="Product pack quantity" keyboardType="number-pad" value={quantity} onChangeText={setQuantity} placeholder="Pack quantity" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border }]} />
-        <TextInput accessibilityLabel="Product unit" value={unit} onChangeText={setUnit} placeholder="Unit (for example, L)" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border }]} />
-        <ActionButton title={`Set product ${isActive ? 'active' : 'inactive'}`} onPress={() => setIsActive((active) => !active)} disabled={busy} />
-        {error ? <StatePanel kind="error" title="Product was not saved" message={error} /> : null}
-        {notice ? <StatePanel kind="success" title="Product updated" message={notice} /> : null}
-        {lastSaved ? <Text>Backend confirmed: {lastSaved.name} is {lastSaved.isActive ? 'active' : 'inactive'}.</Text> : null}
-        <ActionButton title={busy ? 'Saving…' : selected ? 'Save product changes' : 'Create product'} disabled={busy} onPress={() => void submit()} />
-        <Text style={{ color: theme.textSecondary }}>The backend product list includes active products only. After deactivation, this list cannot retrieve that product for reactivation.</Text>
-        </View>
       </ScrollView>
+      <Modal visible={formVisible} transparent animationType="slide" statusBarTranslucent onRequestClose={() => { if (!busy) resetForm(); }}>
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.modalBackdrop}>
+          <NotificationViewport />
+          <View style={[styles.modalCard, { backgroundColor: theme.background, borderColor: theme.border }]}>
+            <View style={styles.modalHeader}>
+              <Text variant="heading">{selected ? `Edit product: ${selected.name}` : 'Add product'}</Text>
+              <ActionButton title="Close" disabled={busy} onPress={() => resetForm()} style={styles.closeButton} />
+            </View>
+            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.form}>
+              <TextInput accessibilityLabel="Product name" value={name} onChangeText={setName} placeholder="Name" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border }]} />
+              <TextInput accessibilityLabel="Product description" value={description} onChangeText={setDescription} placeholder="Description" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border }]} />
+              <TextInput accessibilityLabel="Product price in rupees" keyboardType="decimal-pad" value={price} onChangeText={setPrice} placeholder="Price in rupees" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border }]} />
+              <TextInput accessibilityLabel="Product pack quantity" keyboardType="number-pad" value={quantity} onChangeText={setQuantity} placeholder="Pack quantity" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border }]} />
+              <TextInput accessibilityLabel="Product unit" value={unit} onChangeText={setUnit} placeholder="Unit (for example, L)" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border }]} />
+              {selected ? <View style={styles.statusControl}>
+                <View style={styles.statusCopy}>
+                  <Text variant="heading">Product status</Text>
+                  <Text style={{ color: isActive ? theme.primary : theme.textSecondary }}>{isActive ? 'Active' : 'Inactive'}</Text>
+                </View>
+                <Switch accessibilityLabel="Product active status" value={isActive} onValueChange={setIsActive} disabled={busy} trackColor={{ false: theme.border, true: theme.primary }} />
+              </View> : null}
+              {formError ? <StatePanel kind="error" title="Product was not saved" message={formError} /> : null}
+              <View style={styles.formActions}>
+                <ActionButton title="Cancel" disabled={busy} onPress={() => resetForm()} style={styles.cancelButton} />
+                <ActionButton title={busy ? 'Saving…' : selected ? 'Save changes' : 'Create product'} disabled={busy} onPress={() => void submit()} />
+              </View>
+            </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </AppScreen>
   );
 }
@@ -175,6 +189,14 @@ const styles = StyleSheet.create({
   content: { gap: Spacing.three, paddingBottom: Spacing.five },
   list: { gap: Spacing.two, paddingBottom: Spacing.three },
   product: { padding: Spacing.three, borderWidth: 1, borderRadius: 14, gap: Spacing.two },
-  form: { gap: Spacing.two, paddingBottom: Spacing.five },
+  form: { gap: Spacing.two, paddingBottom: Spacing.three },
   input: { minHeight: 46, borderWidth: 1, borderRadius: 10, paddingHorizontal: Spacing.three },
+  modalBackdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.45)' },
+  modalCard: { maxHeight: '92%', borderTopLeftRadius: 20, borderTopRightRadius: 20, borderWidth: 1, padding: Spacing.three, gap: Spacing.two },
+  modalHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.two },
+  closeButton: { minHeight: 40, alignSelf: 'auto' },
+  statusControl: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderWidth: 1, borderColor: '#8888', borderRadius: 10, paddingHorizontal: Spacing.three, paddingVertical: Spacing.two },
+  statusCopy: { gap: Spacing.one },
+  formActions: { flexDirection: 'row', gap: Spacing.two },
+  cancelButton: { flex: 1 },
 });

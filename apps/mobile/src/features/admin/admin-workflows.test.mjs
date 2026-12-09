@@ -26,15 +26,17 @@ test('Admin FA-3 APIs use existing routes, contracts, bodies and response envelo
   const calls = [];
   const activeProduct = { _id: 'product-1', name: 'Milk', description: '', pricePaise: 10000, quantity: 1, unit: 'L', isActive: true };
   const inactiveProduct = { ...activeProduct, isActive: false, pricePaise: 10500 };
+  const reactivatedProduct = { ...inactiveProduct, isActive: true };
   const responseData = [
     { deliveryDate: '2026-12-10', locked: false, generationStatus: 'not_started', ready: false, products: [], skipped: { subscriptions: 0, addOns: 0 } },
     { customers: [{ id: 'customer-1', name: 'Sam', phone: '1234567890', isActive: true, createdAt: '2026-01-01T00:00:00.000Z' }] },
     { id: 'customer-1', name: 'Sam', phone: '1234567890', isActive: true, createdAt: '2026-01-01T00:00:00.000Z', walletBalancePaise: 25000, subscriptions: [] },
     { id: 'rider-1', name: 'Rider One', phone: '1234567890', role: 'rider', isActive: true, createdAt: '2026-01-02T00:00:00.000Z' },
     { deliveryDate: '2026-12-09', updatedAt: '2026-12-09T05:00:00.000Z', routes: [{ routeId: 'route-1', routeName: 'North', riderId: 'rider-1', riderName: 'Rider One', delivered: 2, pending: 3, notDelivered: 1 }] },
-    [activeProduct],
+    [activeProduct, inactiveProduct],
     { ...activeProduct, _id: 'product-2', name: 'Curd' },
     inactiveProduct,
+    reactivatedProduct,
   ];
   globalThis.fetch = async (url, options) => {
     calls.push({ url: String(url), options });
@@ -58,9 +60,10 @@ test('Admin FA-3 APIs use existing routes, contracts, bodies and response envelo
   assert.equal((await api.getAdminCustomer('admin-token', 'customer-1')).walletBalancePaise, 25000);
   assert.equal((await api.createAdminRider('admin-token', { name: 'Rider One', phone: '1234567890' })).role, 'rider');
   assert.equal((await api.getRouteDeliveryStatus('admin-token')).routes[0].pending, 3);
-  assert.deepEqual(await api.listAdminProducts('admin-token'), [activeProduct]);
+  assert.deepEqual(await api.listAdminProducts('admin-token'), [activeProduct, inactiveProduct]);
   assert.equal((await api.createAdminProduct('admin-token', { name: 'Curd', description: '', pricePaise: 10000, quantity: 1, unit: 'L', isActive: true })).name, 'Curd');
   assert.equal((await api.updateAdminProduct('admin-token', 'product-1', { pricePaise: 10500, isActive: false })).isActive, false);
+  assert.equal((await api.updateAdminProduct('admin-token', 'product-1', { isActive: true })).isActive, true);
 
   assert.deepEqual(calls.map(({ url }) => url), [
     'http://localhost:5000/admin/demand/tomorrow',
@@ -68,13 +71,15 @@ test('Admin FA-3 APIs use existing routes, contracts, bodies and response envelo
     'http://localhost:5000/admin/customers/customer-1',
     'http://localhost:5000/admin/riders',
     'http://localhost:5000/admin/routes/delivery-status',
+    'http://localhost:5000/admin/products',
     'http://localhost:5000/products',
-    'http://localhost:5000/products',
+    'http://localhost:5000/products/product-1',
     'http://localhost:5000/products/product-1',
   ]);
   assert.deepEqual(JSON.parse(calls[3].options.body), { name: 'Rider One', phone: '1234567890' });
   assert.deepEqual(JSON.parse(calls[6].options.body), { name: 'Curd', description: '', pricePaise: 10000, quantity: 1, unit: 'L', isActive: true });
   assert.deepEqual(JSON.parse(calls[7].options.body), { pricePaise: 10500, isActive: false });
+  assert.deepEqual(JSON.parse(calls[8].options.body), { isActive: true });
   for (const call of calls) assert.equal(call.options.headers.get('Authorization'), 'Bearer admin-token');
 });
 
@@ -100,7 +105,30 @@ test('FA-3 Admin screens expose backend-driven loading, empty, error and incompl
   assert.match(routes, /route\.delivered/);
   assert.match(routes, /RefreshControl/);
   assert.match(catalog, /PRODUCT_EXISTS/);
-  assert.match(catalog, /The backend product list includes active products only/);
+  assert.match(catalog, /<Modal visible=\{formVisible\}/);
+  assert.match(catalog, /<NotificationViewport \/>/);
+  assert.match(catalog, /selected \? <View style=\{styles\.statusControl\}/);
+  assert.match(catalog, /listAdminProducts\(accessToken\)/);
+  assert.match(catalog, /PRODUCT_EXISTS/);
+  assert.match(catalog, /setIsActive=|onValueChange=\{setIsActive\}/);
+});
+
+test('Admin catalogue exposes the same modal for Add/Edit and keeps inactive products in the list', async () => {
+  const catalog = await readFile(new URL('../../app/admin/catalog.tsx', import.meta.url), 'utf8');
+  assert.match(catalog, /function resetForm\(open = false\)/);
+  assert.match(catalog, /setFormVisible\(true\)/);
+  assert.match(catalog, /Edit product: \$\{selected\.name\}/);
+  assert.match(catalog, /title="Add product"/);
+  assert.match(catalog, /title="Cancel"/);
+  assert.match(catalog, /return \[\.\.\.remaining, saved\]/);
+  assert.match(catalog, /selected\s*\?\s*await updateAdminProduct\(accessToken, selected\._id, input\)/);
+  assert.match(catalog, /showNotification\(\{ kind: 'success'/);
+  assert.doesNotMatch(catalog, /lastSaved/);
+  const submitHandler = catalog.slice(catalog.indexOf('async function submit()'));
+  const failureHandler = submitHandler.match(/\} catch \(cause\) \{[\s\S]*?\n    \} finally/);
+  assert.ok(failureHandler);
+  assert.doesNotMatch(failureHandler[0], /showNotification\(\{ kind: 'success'/);
+  assert.match(failureHandler[0], /A product with this name already exists\./);
 });
 
 test('Admin product catalogue is a Stack screen outside the visible tab navigator', async () => {

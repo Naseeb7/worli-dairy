@@ -30,6 +30,7 @@ test('notification popup is globally available, compact, supports all states and
   assert.match(popup, /setTimeout\(\(\) => setNotification\(null\)/);
   assert.match(popup, /pointerEvents="box-none"/);
   assert.match(popup, /useNotification must be used inside NotificationProvider/);
+  assert.match(popup, /export function NotificationViewport\(\)/);
   assert.match(statePanel, /if \(kind === 'success'\) showNotification\(\{ kind: 'success', title, message \}\)/);
   assert.match(statePanel, /if \(kind === 'error'\) showNotification\(\{ kind: 'error', title, message \}\)/);
   assert.match(statePanel, /if \(kind === 'success' \|\| kind === 'error'\) return null/);

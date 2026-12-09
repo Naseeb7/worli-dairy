@@ -9,7 +9,11 @@ import { Text } from './text';
 
 export type NotificationKind = 'success' | 'error' | 'warning' | 'info';
 type NotificationInput = { kind: NotificationKind; title: string; message: string };
-type NotificationContextValue = { showNotification: (notification: NotificationInput) => void };
+type NotificationContextValue = {
+  showNotification: (notification: NotificationInput) => void;
+  notification: NotificationInput | null;
+  dismissNotification: () => void;
+};
 
 const NotificationContext = createContext<NotificationContextValue | null>(null);
 
@@ -27,21 +31,28 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
     setNotification(next);
     timer.current = setTimeout(() => setNotification(null), next.kind === 'error' ? 6000 : 4000);
   }, []);
+  const dismissNotification = useCallback(() => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    setNotification(null);
+  }, []);
 
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
 
   return (
-    <NotificationContext.Provider value={{ showNotification }}>
+    <NotificationContext.Provider value={{ showNotification, notification, dismissNotification }}>
       <View style={styles.root}>
         {children}
-        {notification ? <NotificationPopup notification={notification} onDismiss={() => {
-          if (timer.current) clearTimeout(timer.current);
-          timer.current = null;
-          setNotification(null);
-        }} /> : null}
+        <NotificationViewport />
       </View>
     </NotificationContext.Provider>
   );
+}
+
+/** Render this inside a native Modal when notifications must appear above the Modal window. */
+export function NotificationViewport() {
+  const { notification, dismissNotification } = useNotification();
+  return notification ? <NotificationPopup notification={notification} onDismiss={dismissNotification} /> : null;
 }
 
 function NotificationPopup({ notification, onDismiss }: { notification: NotificationInput; onDismiss: () => void }) {
