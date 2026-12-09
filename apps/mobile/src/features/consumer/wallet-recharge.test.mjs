@@ -80,6 +80,12 @@ test('native checkout accepts structurally valid Razorpay UPI handoffs only', ()
   );
   for (const url of [
     'upi://pay?pa=merchant',
+    'upi://user@pay?pa=merchant%40okaxis',
+    'upi://user:secret@pay?pa=merchant%40okaxis',
+    'upi://pay:443?pa=merchant%40okaxis',
+    'upi://pay?pa=merchant%40okaxis#fragment',
+    'upi://pay?pa=first%40okaxis&pa=second%40okaxis',
+    'upi://pay?pa=merchant%40okaxis&cu=INR&cu=INR',
     'upi://evil?pa=merchant%40okaxis',
     'upi://pay?pa=merchant%40okaxis&cu=USD',
     'intent://pay?pa=merchant%40okaxis#Intent;scheme=https;package=com.phonepe.app;end',

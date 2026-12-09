@@ -79,11 +79,18 @@ const RAZORPAY_UPI_PACKAGES = new Set([
 function isValidUpiPaymentUri(value) {
   try {
     const target = new URL(value);
-    const payee = target.searchParams.get('pa');
+    const payees = target.searchParams.getAll('pa');
+    const currencies = target.searchParams.getAll('cu');
     return target.hostname === 'pay'
+      && target.username === ''
+      && target.password === ''
+      && target.port === ''
       && target.pathname === ''
-      && /^[\w.-]{2,256}@[A-Za-z][\w.-]{1,63}$/.test(payee ?? '')
-      && (!target.searchParams.has('cu') || target.searchParams.get('cu') === 'INR');
+      && target.hash === ''
+      && payees.length === 1
+      && /^[\w.-]{2,256}@[A-Za-z][\w.-]{1,63}$/.test(payees[0])
+      && currencies.length <= 1
+      && (currencies.length === 0 || currencies[0] === 'INR');
   } catch {
     return false;
   }
