@@ -3,6 +3,7 @@ import { apiRequest } from '@/services/api-client';
 import type {
   ConsumerAddOnContract,
   ConsumerCalendarEntry,
+  ConsumerUpcomingDeliveryContract,
   ConsumerDeliveryInstructionsContract,
   CreateRechargeResponseContract,
   ConsumerOfferContract,
@@ -66,6 +67,11 @@ export async function listConsumerDeliveryCalendar(
   const query = new URLSearchParams({ from, to });
   const response = await apiRequest<{ entries: ConsumerCalendarEntry[] }>(`/deliveries/calendar?${query}`, { accessToken });
   return response.data.entries;
+}
+
+export async function getConsumerUpcomingDelivery(accessToken: string): Promise<ConsumerUpcomingDeliveryContract> {
+  const response = await apiRequest<ConsumerUpcomingDeliveryContract>('/deliveries/calendar/upcoming', { accessToken });
+  return response.data;
 }
 
 export async function updateConsumerDeliveryInstructions(

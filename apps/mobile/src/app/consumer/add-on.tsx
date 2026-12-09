@@ -19,6 +19,7 @@ import { getConsumerAddOnState, saveConsumerAddOnState } from '@/features/consum
 import type { AddOnAttempt } from '@/features/consumer/add-on-attempt-repository';
 import { getAddOnSubmission } from '@/features/consumer/add-on-workflows.mjs';
 import { useTheme } from '@/hooks/use-theme';
+import { displayLabel } from '@/features/display-labels';
 import { useNotification } from '@/components/ui/notification-popup';
 import { Link } from 'expo-router';
 
@@ -101,7 +102,7 @@ function ConsumerAddOnSession({
       await saveConsumerAddOnState(userId, { lastResult: created });
       setAttempt(undefined);
       setResult(created);
-      showNotification({ kind: 'success', title: 'Request status', message: created.replayed ? 'Recovered the previously accepted request. No second add-on was created.' : 'Add-on request accepted by the backend.' });
+      showNotification({ kind: 'success', title: 'Request status', message: created.replayed ? 'Recovered the previously accepted request. No second add-on was created.' : 'Add-on request accepted.' });
     } catch (cause) {
       if (isUnauthorizedError(cause)) signOut();
       if (cause instanceof ApiClientError && (cause.status === 400 || cause.status === 422)) {
@@ -119,7 +120,6 @@ function ConsumerAddOnSession({
   if (loading) return <AppScreen><StatePanel kind="loading" title="Loading add-on form" message="Getting active products and any pending request." /></AppScreen>;
   if ((loadError && !attempt && products.length === 0) || (!stateReady && !loading)) return (
     <AppScreen>
-      <Text variant="title">One-time add-on</Text>
       <StatePanel kind="error" title="Add-on form could not load" message={loadError || error || 'Saved request state could not be loaded.'} />
       <ActionButton title="Try again" onPress={() => { setError(''); setLoadError(''); setStateReady(false); setLoading(true); setLoadVersion((version) => version + 1); }} />
     </AppScreen>
@@ -127,8 +127,7 @@ function ConsumerAddOnSession({
 
   return (
     <AppScreen>
-      <Text variant="title">One-time add-on</Text>
-      <Text>{attempt ? 'Retry the saved add-on request exactly as originally submitted.' : 'Select an active product and quantity. The backend chooses the eligible delivery date.'}</Text>
+      <Text>{attempt ? 'Retry the saved add-on request exactly as originally submitted.' : 'Select an active product and quantity. An eligible delivery date will be assigned after you submit.'}</Text>
       {attempt ? (
         <View style={[styles.result, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
           <Text variant="heading">Existing request retry</Text>
@@ -167,7 +166,7 @@ function ConsumerAddOnSession({
           <Text variant="heading">Latest add-on</Text>
           <Text>{result.productName} · {result.quantity}</Text>
           <Text>Delivery date: {result.deliveryDate}</Text>
-          <Text>Status: {result.status.replaceAll('_', ' ')}</Text>
+          <Text>Status: {displayLabel(result.status)}</Text>
           {result.replayed ? <Text>This is a replay of an already accepted request.</Text> : null}
           {result.orderId ? <Text>Order reference: {result.orderId}</Text> : null}
           <Link href="/consumer/add-on-history" asChild><ActionButton title="View all add-ons" style={{ backgroundColor: theme.backgroundSelected }} /></Link>

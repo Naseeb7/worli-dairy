@@ -26,6 +26,7 @@ import {
 import { FREQUENCY_LABELS, isValidDate, WEEKDAY_LABELS } from '@/features/consumer/format';
 import type { Product, Subscription, SubscriptionFrequency } from '@/features/consumer/types';
 import { useTheme } from '@/hooks/use-theme';
+import { displayLabel } from '@/features/display-labels';
 import { useNotification } from '@/components/ui/notification-popup';
 
 type ConfirmedAction =
@@ -122,7 +123,7 @@ export default function SubscriptionDetailScreen() {
       switch (confirmation.kind) {
         case 'update':
           updated = await updateSubscription(accessToken, id, confirmation.input);
-          successMessage = 'Changes saved. The backend returned the effective date below.';
+          successMessage = 'Changes saved. The effective date is shown below.';
           break;
         case 'pause':
           updated = await pauseSubscription(accessToken, id, {
@@ -133,7 +134,7 @@ export default function SubscriptionDetailScreen() {
           break;
         case 'resume':
           updated = await resumeSubscription(accessToken, id, confirmation.date);
-          successMessage = confirmation.date ? `Resume saved for ${confirmation.date}.` : 'Resume saved using the backend’s current eligible date.';
+          successMessage = confirmation.date ? `Resume saved for ${confirmation.date}.` : 'Resume saved for the next eligible date.';
           break;
         case 'skip':
           updated = await skipDelivery(accessToken, id, confirmation.date);
@@ -141,7 +142,7 @@ export default function SubscriptionDetailScreen() {
           break;
         case 'cancel':
           updated = await cancelSubscription(accessToken, id);
-          successMessage = `Cancellation request saved. Effective ${updated.pendingChanges.find(({ changes }) => changes.status === 'cancelled')?.effectiveDate ?? 'date returned by backend'}.`;
+          successMessage = `Cancellation request saved. Effective ${updated.pendingChanges.find(({ changes }) => changes.status === 'cancelled')?.effectiveDate ?? 'date confirmed after saving'}.`;
           break;
       }
       setSubscription(updated);
@@ -238,7 +239,7 @@ export default function SubscriptionDetailScreen() {
 
   if (!accessToken) return <ConsumerSignInPrompt title="Subscription details" />;
   if (loading) return <AppScreen><StatePanel kind="loading" title="Loading subscription" message="Getting subscription details." /></AppScreen>;
-  if (error && !subscription) return <AppScreen><Text variant="title">Subscription details</Text><StatePanel kind="error" title="Details could not load" message={error} /><ActionButton onPress={() => void load()} title="Try again" /></AppScreen>;
+  if (error && !subscription) return <AppScreen><StatePanel kind="error" title="Details could not load" message={error} /><ActionButton onPress={() => void load()} title="Try again" /></AppScreen>;
   if (!subscription) return <AppScreen><StatePanel title="Subscription unavailable" message="No subscription details were returned." /></AppScreen>;
 
   const currentProduct = productById.get(subscription.productId);
@@ -250,7 +251,6 @@ export default function SubscriptionDetailScreen() {
     <AppScreen refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />}>
       <View style={styles.header}>
         <Link href="/consumer/subscriptions" asChild><ActionButton title="Back to subscriptions" /></Link>
-        <Text variant="title">Subscription details</Text>
         <Text style={{ color: theme.textSecondary }}>{currentProduct?.name ?? 'Product'}</Text>
       </View>
 
@@ -262,7 +262,7 @@ export default function SubscriptionDetailScreen() {
         <Text>Frequency: {FREQUENCY_LABELS[subscription.frequency]}</Text>
         {subscription.weekdays?.length ? <Text>Weekdays: {weekdayNames(subscription.weekdays)}</Text> : null}
         <Text>Start date: {subscription.startDate}</Text>
-        <Text>Status: {subscription.status.replace('_', ' ')}</Text>
+        <Text>Status: {displayLabel(subscription.status)}</Text>
       </View>
 
       {subscription.pendingChanges.length > 0 ? (
@@ -298,7 +298,7 @@ export default function SubscriptionDetailScreen() {
       {isActive && !hasPendingCancellation ? (
         <>
           <Text variant="heading">Change subscription</Text>
-          <Text style={{ color: theme.textSecondary }}>The backend applies its current cutoff and effective-date rules when you save.</Text>
+          <Text style={{ color: theme.textSecondary }}>The current cutoff and effective-date rules are applied when you save.</Text>
           <TextInput
             accessibilityLabel="Subscription quantity"
             keyboardType="number-pad"
@@ -329,7 +329,7 @@ export default function SubscriptionDetailScreen() {
                   onPress={() => toggleWeekday(day)}
                   style={[styles.dayButton, { backgroundColor: weekdays.includes(day) ? theme.primary : theme.backgroundElement, borderColor: theme.border }]}
                 >
-                  <Text style={{ color: weekdays.includes(day) ? '#FFFFFF' : theme.text }}>{label}</Text>
+                  <Text style={{ color: weekdays.includes(day) ? theme.onPrimary : theme.text }}>{label}</Text>
                 </Pressable>
               ))}
             </View>
@@ -344,7 +344,7 @@ export default function SubscriptionDetailScreen() {
           {subscription.pauseRanges.length > 0 ? (
             <>
               <Text variant="heading">Resume</Text>
-              <Text style={{ color: theme.textSecondary }}>Use a date within a pause range, or leave blank to use the backend’s current eligible date.</Text>
+              <Text style={{ color: theme.textSecondary }}>Choose a date within a pause range, or leave blank to use the next eligible date.</Text>
               <DateField label="Resume date (optional)" value={resumeDate} onChange={setResumeDate} minimumDate={todayDate()} optional />
               <ActionButton title="Review resume" disabled={busy} onPress={requestResume} />
             </>
@@ -416,9 +416,9 @@ function groupPendingChanges(pending: Subscription['pendingChanges'], productByI
 function confirmationSummary(action: ConfirmedAction | null): string {
   if (!action) return '';
   switch (action.kind) {
-    case 'update': return `Save ${action.summary}? The backend will determine its effective date.`;
+    case 'update': return `Save ${action.summary}? The effective date will be confirmed after saving.`;
     case 'pause': return `Pause deliveries from ${action.startDate} through ${action.endDate}?`;
-    case 'resume': return action.date ? `Resume the paused subscription on ${action.date}?` : 'Resume using the backend’s current eligible date?';
+    case 'resume': return action.date ? `Resume the paused subscription on ${action.date}?` : 'Resume on the next eligible date?';
     case 'skip': return `Skip the delivery scheduled for ${action.date}?`;
     case 'cancel': return `Your subscription will be cancelled effective ${action.effectiveDate}.`;
   }

@@ -24,7 +24,6 @@ export default function ConsumerAccountScreen() {
   return (
     <AppScreen>
       <View style={styles.header}>
-        <Text variant="title">Account</Text>
         <Text style={{ color: theme.textSecondary }}>Your profile</Text>
       </View>
       <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>

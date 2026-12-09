@@ -47,12 +47,10 @@ export default function ConsumerOffersRewardsScreen() {
   if (!accessToken) return <ConsumerSignInPrompt title="Offers & rewards" />;
   if (loading) return <AppScreen><StatePanel kind="loading" title="Loading offers and rewards" message="Getting eligible offers and your delivery progress." /></AppScreen>;
   if (error) return <AppScreen>
-    <Text variant="title">Offers & rewards</Text>
     <StatePanel kind="error" title="Offers and rewards could not load" message={error} />
     <ActionButton title="Try again" onPress={() => void load()} />
   </AppScreen>;
   if (!offers || !rewards) return <AppScreen>
-    <Text variant="title">Offers & rewards</Text>
     <StatePanel title="Offers and rewards unavailable" message="No offer or reward summary was returned." />
     <ActionButton title="Try again" onPress={() => void load()} />
   </AppScreen>;
@@ -60,7 +58,6 @@ export default function ConsumerOffersRewardsScreen() {
   return (
     <AppScreen>
       <View style={styles.header}>
-        <Text variant="title">Offers & rewards</Text>
         <Text style={{ color: theme.textSecondary }}>Savings and delivery progress from your account.</Text>
         <ActionButton title="Refresh" onPress={() => void load()} />
       </View>

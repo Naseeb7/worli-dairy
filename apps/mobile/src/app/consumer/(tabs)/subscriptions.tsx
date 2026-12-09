@@ -12,6 +12,7 @@ import { listProducts, listSubscriptions } from '@/features/consumer/api';
 import { FREQUENCY_LABELS } from '@/features/consumer/format';
 import type { Product, Subscription } from '@/features/consumer/types';
 import { useTheme } from '@/hooks/use-theme';
+import { displayLabel } from '@/features/display-labels';
 import { ConsumerSignInPrompt } from '@/components/consumer-sign-in-prompt';
 import { isUnauthorizedError } from '@/features/auth/api';
 
@@ -53,13 +54,12 @@ export default function ConsumerSubscriptionsScreen() {
 
   if (!accessToken) return <ConsumerSignInPrompt title="Subscriptions" />;
   if (loading) return <AppScreen><StatePanel kind="loading" title="Loading subscriptions" message="Getting your subscriptions." /></AppScreen>;
-  if (error && subscriptions.length === 0) return <AppScreen><Text variant="title">Subscriptions</Text><StatePanel kind="error" title="Subscriptions could not load" message={error} /><ActionButton onPress={() => void load()} title="Try again" /></AppScreen>;
+  if (error && subscriptions.length === 0) return <AppScreen><StatePanel kind="error" title="Subscriptions could not load" message={error} /><ActionButton onPress={() => void load()} title="Try again" /></AppScreen>;
 
   const productById = new Map(products.map((product) => [product._id, product]));
   return (
     <AppScreen refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />}>
       <View style={styles.header}>
-        <Text variant="title">Subscriptions</Text>
         <Text style={{ color: theme.textSecondary }}>All current and past plans</Text>
       </View>
       <Link href="/consumer/create-subscription" asChild><ActionButton title="Create subscription" /></Link>
@@ -74,7 +74,7 @@ export default function ConsumerSubscriptionsScreen() {
               <View style={styles.cardContent}>
                 <Text variant="heading">{product?.name ?? 'Product'}</Text>
                 <Text style={{ color: theme.textSecondary }}>{subscription.quantity} · {FREQUENCY_LABELS[subscription.frequency]}</Text>
-                <Text style={{ color: theme.textSecondary }}>Status: {subscription.status.replace('_', ' ')}</Text>
+                <Text style={{ color: theme.textSecondary }}>Status: {displayLabel(subscription.status)}</Text>
                 <Text style={{ color: theme.textSecondary }}>Starts {subscription.startDate}</Text>
                 <Text style={{ color: theme.primary, fontWeight: '700' }}>View details</Text>
               </View>

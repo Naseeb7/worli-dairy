@@ -86,7 +86,7 @@ export function RazorpayCheckout({
   return (
     <View style={{ flex: 1, minHeight: 400, justifyContent: 'center' }}>
       <Text>Opening secure Razorpay checkout…</Text>
-      <StatePanel title="Payment confirmation" message="Wallet credit is applied only after backend verification." />
+      <StatePanel title="Payment confirmation" message="Your wallet balance updates only after the payment is confirmed." />
     </View>
   );
 }

@@ -53,7 +53,6 @@ function ConsumerDeliveryInstructionsSession({ accessToken }: { accessToken: str
   if (loading) return <AppScreen><StatePanel kind="loading" title="Loading delivery instructions" message="Getting your saved address and instructions." /></AppScreen>;
   if (error && savedValue === undefined) return (
     <AppScreen>
-      <Text variant="title">Delivery instructions</Text>
       <StatePanel kind="error" title="Instructions could not load" message={error} />
       <ActionButton title="Try again" onPress={() => setLoadVersion((version) => version + 1)} />
     </AppScreen>
@@ -86,7 +85,6 @@ function ConsumerDeliveryInstructionsSession({ accessToken }: { accessToken: str
 
   return (
     <AppScreen>
-      <Text variant="title">Delivery instructions</Text>
       {address ? <Text>Delivery address: {address}</Text> : null}
       {savedValue ? (
         <View style={[styles.saved, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>

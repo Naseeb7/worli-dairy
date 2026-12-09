@@ -64,7 +64,6 @@ export default function ConsumerCatalogueScreen() {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />}
       >
         <View style={styles.header}>
-          <Text variant="title">Catalogue</Text>
           <Text style={{ color: theme.textSecondary }}>Available dairy products</Text>
         </View>
         {loading ? <StatePanel kind="loading" title="Loading catalogue" message="Getting available products." /> : null}

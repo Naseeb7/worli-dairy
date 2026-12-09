@@ -121,13 +121,12 @@ export default function CreateSubscriptionScreen() {
 
   if (!accessToken) return <ConsumerSignInPrompt title="Create subscription" />;
   if (loadingProducts) return <AppScreen><StatePanel kind="loading" title="Loading products" message="Getting the available catalogue." /></AppScreen>;
-  if (products.length === 0 && error) return <AppScreen><Text variant="title">Create subscription</Text><StatePanel kind="error" title="Products could not load" message={error} /><ActionButton disabled={saving} onPress={() => void loadProducts()} title="Try again" /></AppScreen>;
-  if (products.length === 0 && !error) return <AppScreen><Text variant="title">Create subscription</Text><StatePanel title="No products available" message={activeProductIds.size ? 'You already have an active subscription for every available product.' : 'A subscription cannot be created until an active product is available.'} /></AppScreen>;
+  if (products.length === 0 && error) return <AppScreen><StatePanel kind="error" title="Products could not load" message={error} /><ActionButton disabled={saving} onPress={() => void loadProducts()} title="Try again" /></AppScreen>;
+  if (products.length === 0 && !error) return <AppScreen><StatePanel title="No products available" message={activeProductIds.size ? 'You already have an active subscription for every available product.' : 'A subscription cannot be created until an active product is available.'} /></AppScreen>;
 
   return (
     <AppScreen>
       <View style={styles.header}>
-        <Text variant="title">Create subscription</Text>
         <Text style={{ color: theme.textSecondary }}>Choose a product and delivery schedule.</Text>
       </View>
 
@@ -188,7 +187,7 @@ export default function CreateSubscriptionScreen() {
                 onPress={() => toggleWeekday(day)}
                 style={[styles.dayButton, { backgroundColor: weekdays.includes(day) ? theme.primary : theme.backgroundElement, borderColor: theme.border }]}
               >
-                <Text style={{ color: weekdays.includes(day) ? '#FFFFFF' : theme.text }}>{label}</Text>
+                <Text style={{ color: weekdays.includes(day) ? theme.onPrimary : theme.text }}>{label}</Text>
               </Pressable>
             ))}
           </View>
@@ -196,14 +195,14 @@ export default function CreateSubscriptionScreen() {
       ) : null}
 
       <DateField label="Start date (optional)" value={startDate} onChange={setStartDate} optional />
-      <Text style={{ color: theme.textSecondary }}>Leave blank to use the backend’s next eligible start date.</Text>
+      <Text style={{ color: theme.textSecondary }}>Leave blank to use the next eligible start date.</Text>
 
       {error && !reviewing ? <StatePanel kind="error" title="Subscription not saved" message={error} /> : null}
       <ActionButton disabled={saving || products.length === 0} onPress={requestCreateReview} title="Review subscription" />
       <ConfirmationSheet
         visible={reviewing}
         title="Confirm subscription"
-        summary={`${selectedProduct?.name ?? 'Product'} · Quantity ${quantity} · ${frequencies.find((item) => item.value === frequency)?.label ?? ''}${frequency === 'weekdays' ? ` · ${WEEKDAY_LABELS.filter(({ day }) => weekdays.includes(day)).map(({ label }) => label).join(', ')}` : ''} · Start date: ${startDate || 'selected by the backend'}`}
+        summary={`${selectedProduct?.name ?? 'Product'} · Quantity ${quantity} · ${frequencies.find((item) => item.value === frequency)?.label ?? ''}${frequency === 'weekdays' ? ` · ${WEEKDAY_LABELS.filter(({ day }) => weekdays.includes(day)).map(({ label }) => label).join(', ')}` : ''} · Start date: ${startDate || 'to be assigned'}`}
         confirmLabel="Create subscription"
         saving={saving}
         error={error || undefined}

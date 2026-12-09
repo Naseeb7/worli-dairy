@@ -12,6 +12,7 @@ import { isUnauthorizedError } from '@/features/auth/api';
 import { useSession } from '@/features/auth/session-context';
 import { listConsumerAddOns } from '@/features/consumer/api';
 import { useTheme } from '@/hooks/use-theme';
+import { displayLabel } from '@/features/display-labels';
 
 export default function ConsumerAddOnHistoryScreen() {
   const { accessToken, user } = useSession();
@@ -45,8 +46,7 @@ function ConsumerAddOnHistorySession({ accessToken }: { accessToken: string }) {
 
   return (
     <AppScreen scroll={false}>
-      <Text variant="title">Add-on history</Text>
-      {loading ? <StatePanel kind="loading" title="Loading add-ons" message="Fetching add-on requests saved by the backend." /> : null}
+      {loading ? <StatePanel kind="loading" title="Loading add-ons" message="Fetching your saved add-on requests." /> : null}
       {!loading && error ? <StatePanel kind="error" title="Add-on history unavailable" message={error} /> : null}
       {!loading && error ? <ActionButton title="Try again" onPress={() => void load()} /> : null}
       {!loading && !error && items?.length === 0 ? <StatePanel title="No add-ons yet" message="Scheduled one-time add-ons will appear here." /> : null}
@@ -57,7 +57,7 @@ function ConsumerAddOnHistorySession({ accessToken }: { accessToken: string }) {
               <Text variant="heading">{item.productName || 'Product name unavailable'}</Text>
               <Text>Quantity: {item.quantity}</Text>
               <Text>Delivery date: {item.deliveryDate}</Text>
-              <Text>Status: {item.status.replaceAll('_', ' ')}</Text>
+              <Text>Status: {displayLabel(item.status)}</Text>
               {item.orderId ? <Text>Order: {item.orderId}</Text> : null}
             </View>
           ))}

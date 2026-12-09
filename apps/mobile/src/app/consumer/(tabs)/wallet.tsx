@@ -261,7 +261,7 @@ function ConsumerWalletSession({
         setCreateAttempt(retry);
         await saveRechargeAttempt(user.id, { kind: 'create', ...retry });
         setPendingRechargeId(recharge.id);
-        showNotification({ kind: 'info', title: 'Recharge status', message: 'Recharge is pending backend processing or order reconciliation. Retrying will use the original idempotency key.' });
+        showNotification({ kind: 'info', title: 'Recharge status', message: 'Recharge is waiting to be processed or matched to a payment. Retrying will use the same saved request.' });
       }
       await load();
     } catch (cause) {
@@ -291,7 +291,7 @@ function ConsumerWalletSession({
     }
     const amountPaise = parseRechargeAmountToPaise(amount);
     if (amountPaise === null) {
-      setError('Enter a positive amount with no more than two decimal places. The backend enforces its configured minimum and maximum.');
+      setError('Enter a positive amount with no more than two decimal places. The allowed amount range will be checked when you continue.');
       return;
     }
     void startRecharge(getRechargeCreateAttempt(null, user.id, amountPaise));
@@ -325,7 +325,7 @@ function ConsumerWalletSession({
     setCheckoutAttempt({ ...checkoutAttempt, result });
     setCheckoutOpen(false);
     setError('');
-    showNotification({ kind: 'info', title: 'Recharge status', message: 'Checking payment with the backend. Checkout success is not payment confirmation.' });
+    showNotification({ kind: 'info', title: 'Recharge status', message: 'Checking payment status. Your wallet is credited only after the payment is confirmed.' });
     try {
       await saveRechargeAttempt(user.id, { kind: 'checkout', recharge: checkoutAttempt.recharge, result });
       if (!isCurrentSession()) return;
@@ -369,7 +369,7 @@ function ConsumerWalletSession({
   const refreshControl = <RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />;
 
   if (loading) return <AppScreen refreshControl={refreshControl}><StatePanel kind="loading" title="Loading wallet" message="Getting your balance, transactions and recharges." /></AppScreen>;
-  if (error && !wallet) return <AppScreen refreshControl={refreshControl}><Text variant="title">Wallet</Text><StatePanel kind="error" title="Wallet could not load" message={error} /><ActionButton onPress={() => void load()} title="Try again" /></AppScreen>;
+  if (error && !wallet) return <AppScreen refreshControl={refreshControl}><StatePanel kind="error" title="Wallet could not load" message={error} /><ActionButton onPress={() => void load()} title="Try again" /></AppScreen>;
   if (!wallet) return <AppScreen><StatePanel title="Wallet unavailable" message="No wallet information was returned." /></AppScreen>;
 
   if (checkoutAttempt && !checkoutAttempt.result && checkoutVisible) {
@@ -408,7 +408,6 @@ function ConsumerWalletSession({
   return (
     <AppScreen refreshControl={refreshControl}>
       <View style={styles.header}>
-        <Text variant="title">Wallet</Text>
         <Text style={{ color: theme.textSecondary }}>Current balance</Text>
         <Text variant="title" style={{ color: theme.primary }}>{formatRupees(wallet.balancePaise)}</Text>
         <ActionButton title="Refresh wallet" onPress={() => void load()} disabled={busy} />
@@ -416,7 +415,7 @@ function ConsumerWalletSession({
 
       <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
         <Text variant="heading">Recharge wallet</Text>
-        <Text style={{ color: theme.textSecondary }}>Enter an amount in rupees. The backend validates its configured amount limits.</Text>
+        <Text style={{ color: theme.textSecondary }}>Enter an amount in rupees. The allowed amount range is checked when you continue.</Text>
         <TextInput
           accessibilityLabel="Recharge amount in rupees"
           keyboardType="decimal-pad"
@@ -471,11 +470,11 @@ function ConsumerWalletSession({
       </View>
 
       {paymentState === 'authorized' ? <StatePanel title="Payment awaiting capture" message="Razorpay reports an authorized payment. Do not start another payment; check status again for capture and settlement." /> : null}
-      {paymentState === 'failed' ? <StatePanel kind="error" title="Payment attempt failed" message="The backend confirms the attempt failed. You can retry using the existing Razorpay order." /> : null}
+      {paymentState === 'failed' ? <StatePanel kind="error" title="Payment attempt failed" message="The payment failed. You can safely retry using the existing Razorpay order." /> : null}
       {paymentState === 'not_attempted' ? <StatePanel title="No payment attempt found" message="Razorpay reports no authorized or captured payment for this order. Resuming uses the existing order." /> : null}
       {paymentState === 'not_checked' ? <StatePanel title="Payment status needs checking" message="The checkout was interrupted or dismissed. The recharge is preserved; check provider status before resuming." /> : null}
       {paymentState === 'status_unavailable' ? <StatePanel kind="error" title="Payment status needs checking" message="Provider status could not be confirmed. The pending recharge is preserved; check status before resuming or creating another recharge." /> : null}
-      {reconciliationRequired ? <StatePanel title="Reconciliation required" message="The payment needs backend review. This app will not issue wallet credit or start another recharge while it remains unresolved." /> : null}
+      {reconciliationRequired ? <StatePanel title="Payment status needs checking" message="We could not confirm the payment status. Your wallet has not been credited, and another recharge is unavailable until this is resolved." /> : null}
       {error ? <StatePanel kind="error" title="Wallet update needs attention" message={error} /> : null}
       {pendingRechargeId && !recharges.some(({ id }) => id === pendingRechargeId) ? (
         <ActionButton title={busy ? 'Checking payment status…' : 'Check pending recharge status'} onPress={() => void refreshRecharge(pendingRechargeId)} disabled={busy} />
