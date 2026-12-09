@@ -496,14 +496,27 @@ integrationDescribe("order generation integration", () => {
     const unchanged = await Order.findById(legacyOrder._id).lean();
     expect(unchanged?.totalAmountPaise).toBe(1000);
     expect(unchanged?.items).toHaveLength(1);
+    expect(unchanged?.items).toMatchObject([expect.objectContaining({
+      subscriptionId: subscription._id,
+      productId: product._id,
+      productName: product.name,
+      subscriptionQuantity: 2,
+      unitPricePaise: 500,
+      lineTotalPaise: 1000,
+    })]);
     expect(unchanged?.offerRedemptionId).toBeUndefined();
     expect(await OfferRedemption.countDocuments({ transactionType: "order", transactionId: legacyOrder._id })).toBe(0);
-    expect(await AddOn.findById(pendingAddOn._id).lean()).toMatchObject({ status: "included", orderId: legacyOrder._id });
+    const unchangedPendingAddOn = await AddOn.findById(pendingAddOn._id).lean();
+    expect(unchangedPendingAddOn?.status).toBe("pending");
+    expect(unchangedPendingAddOn).not.toHaveProperty("orderId");
     const unchangedFinalAddOn = await AddOn.findById(finalAddOn._id).lean();
     expect(unchangedFinalAddOn?.status).toBe("product_unavailable");
     expect(unchangedFinalAddOn).not.toHaveProperty("orderId");
-    expect(await OrderGenerationItem.findOne({ runId: (await OrderGenerationRun.findOne({ businessDate: deliveryDate }).lean())?._id, userId: user._id }).lean())
-      .toMatchObject({ status: "completed", orderId: legacyOrder._id });
+    const run = await OrderGenerationRun.findOne({ businessDate: deliveryDate }).lean();
+    expect(run).toMatchObject({ status: "failed_requires_admin_attention" });
+    const generationItem = await OrderGenerationItem.findOne({ runId: run?._id, userId: user._id }).lean();
+    expect(generationItem).toMatchObject({ status: "failed" });
+    expect(generationItem?.failureSummary).toContain("does not contain expected add-on");
   });
 
   it("gates scheduler creation before cutoff and only backfills the latest missing date once", async () => {
