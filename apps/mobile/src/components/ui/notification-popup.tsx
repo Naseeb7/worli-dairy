@@ -59,8 +59,8 @@ function NotificationPopup({ notification, onDismiss }: { notification: Notifica
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const color = notification.kind === 'error' ? theme.danger
-    : notification.kind === 'success' ? theme.primary
-      : notification.kind === 'warning' ? '#A15C00' : '#1769AA';
+    : notification.kind === 'success' ? theme.success
+      : notification.kind === 'warning' ? theme.warning : theme.info;
 
   return (
     <View pointerEvents="box-none" style={[styles.overlay, { top: insets.top + Spacing.two }]}>

@@ -22,7 +22,7 @@ export function DateField({ label, value, onChange, minimumDate, optional = fals
       <Pressable accessibilityRole="button" onPress={() => setOpen(true)} style={[styles.field, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
         {open ? <input aria-label={label} type="date" min={min} value={value} onChange={(event) => { onChange(event.currentTarget.value); setOpen(false); }} /> : <Text style={{ color: value ? theme.text : theme.textSecondary }}>{value || (optional ? 'Choose a date (optional)' : 'Choose a date')}</Text>}
       </Pressable>
-      {optional && value ? <ActionButton title="Use backend-selected date" onPress={() => onChange('')} /> : null}
+      {optional && value ? <ActionButton title="Use suggested date" onPress={() => onChange('')} /> : null}
       {open ? <ActionButton title="Done" onPress={() => setOpen(false)} /> : null}
     </View>
   );

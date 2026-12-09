@@ -46,7 +46,7 @@ export function DateField({ label, value, onChange, minimumDate, optional = fals
           <Text style={{ color: value ? theme.text : theme.textSecondary }}>{value || (optional ? 'Choose a date (optional)' : 'Choose a date')}</Text>
         </Pressable>
       )}
-      {optional && value ? <ActionButton title="Use backend-selected date" onPress={() => onChange('')} /> : null}
+      {optional && value ? <ActionButton title="Use suggested date" onPress={() => onChange('')} /> : null}
       {Platform.OS === 'android' && visible ? (
         <DateTimePicker
           mode="date"
@@ -59,7 +59,7 @@ export function DateField({ label, value, onChange, minimumDate, optional = fals
       ) : null}
       {Platform.OS === 'ios' ? (
         <Modal visible={visible} transparent animationType="slide" onRequestClose={() => setVisible(false)}>
-          <View style={styles.scrim}>
+          <View style={[styles.scrim, { backgroundColor: theme.scrim }]}>
             <View style={[styles.sheet, { backgroundColor: theme.backgroundElement }]}>
               <Text variant="heading">{label}</Text>
             <DateTimePicker
@@ -99,6 +99,6 @@ function startOfToday(): Date {
 const styles = StyleSheet.create({
   container: { gap: Spacing.one },
   field: { minHeight: 50, justifyContent: 'center', paddingHorizontal: Spacing.three, borderWidth: 1, borderRadius: 12 },
-  scrim: { flex: 1, justifyContent: 'flex-end', backgroundColor: '#0008' },
+  scrim: { flex: 1, justifyContent: 'flex-end' },
   sheet: { padding: Spacing.four, gap: Spacing.three, borderTopLeftRadius: 20, borderTopRightRadius: 20 },
 });

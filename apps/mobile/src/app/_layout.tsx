@@ -1,7 +1,6 @@
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useMemo } from 'react';
-import { useColorScheme } from 'react-native';
 
 import '@/global.css';
 
@@ -10,8 +9,7 @@ import { NotificationProvider } from '@/components/ui/notification-popup';
 import { SessionProvider } from '@/features/auth/session-context';
 
 export default function RootLayout() {
-  const scheme = useColorScheme();
-  const theme = Colors[scheme === 'dark' ? 'dark' : 'light'];
+  const theme = Colors.light;
   const screenOptions = useMemo(() => ({
     headerShown: false,
     contentStyle: { backgroundColor: theme.background },
@@ -19,8 +17,14 @@ export default function RootLayout() {
   return (
     <SessionProvider>
       <NotificationProvider>
-        <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
-        <Stack screenOptions={screenOptions} />
+        <StatusBar style="dark" />
+        <Stack screenOptions={screenOptions}>
+          <Stack.Screen name="index" options={{ headerShown: true, title: 'Worli Dairy' }} />
+          <Stack.Screen name="sign-in" options={{ headerShown: true, title: 'Sign in' }} />
+          <Stack.Screen name="consumer" options={{ headerShown: false }} />
+          <Stack.Screen name="rider" options={{ headerShown: false }} />
+          <Stack.Screen name="admin" options={{ headerShown: false }} />
+        </Stack>
       </NotificationProvider>
     </SessionProvider>
   );

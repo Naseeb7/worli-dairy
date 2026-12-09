@@ -15,13 +15,13 @@ type ActionButtonProps = Omit<PressableProps, 'children' | 'style'> & {
 export function ActionButton({ title, children, style, ...props }: ActionButtonProps) {
   const theme = useTheme();
   return (
-    <Pressable {...props} accessibilityRole="button" style={({ pressed }) => [styles.button, { backgroundColor: theme.primary, opacity: pressed ? 0.82 : 1 }, style]}>
-      {children ?? <Text style={styles.label}>{title}</Text>}
+    <Pressable {...props} accessibilityRole="button" style={({ pressed }) => [styles.button, { backgroundColor: theme.primary, opacity: props.disabled ? 0.55 : pressed ? 0.82 : 1 }, style]}>
+      {children ?? <Text style={[styles.label, { color: theme.onPrimary }]}>{title}</Text>}
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
   button: { minHeight: 52, justifyContent: 'center', alignItems: 'center', paddingHorizontal: Spacing.four, borderRadius: 14 },
-  label: { color: '#FFFFFF', fontWeight: '700' },
+  label: { fontWeight: '700' },
 });

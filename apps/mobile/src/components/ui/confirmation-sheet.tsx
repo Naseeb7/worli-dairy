@@ -22,7 +22,7 @@ export function ConfirmationSheet({ visible, title, summary, confirmLabel = 'Con
   const theme = useTheme();
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={() => { if (!saving) onCancel(); }}>
-      <View style={styles.scrim}>
+      <View style={[styles.scrim, { backgroundColor: theme.scrim }]}>
         <View style={[styles.sheet, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
           <Text variant="heading">{title}</Text>
           <Text style={{ color: theme.textSecondary }}>{summary}</Text>
@@ -38,6 +38,6 @@ export function ConfirmationSheet({ visible, title, summary, confirmLabel = 'Con
 }
 
 const styles = StyleSheet.create({
-  scrim: { flex: 1, justifyContent: 'flex-end', backgroundColor: '#0008' },
+  scrim: { flex: 1, justifyContent: 'flex-end' },
   sheet: { padding: Spacing.four, gap: Spacing.three, borderWidth: 1, borderTopLeftRadius: 20, borderTopRightRadius: 20 },
 });

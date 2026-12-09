@@ -127,7 +127,7 @@ export function BusinessDateTimeField({ label, value, timeZone, minimumDate, onC
       onDismiss={close}
     /> : null}
     {Platform.OS === 'ios' ? <Modal visible={visible} transparent animationType="slide" onRequestClose={close}>
-      <View style={styles.scrim}>
+      <View style={[styles.scrim, { backgroundColor: theme.scrim }]}>
         <View style={[styles.sheet, { backgroundColor: theme.backgroundElement }]}>
           <Text variant="heading">{stage === 'date' ? `Choose ${label.toLowerCase()} date` : `Choose ${label.toLowerCase()} time`}</Text>
           <DateTimePicker
@@ -162,6 +162,6 @@ function localDate(date: Date): string {
 const styles = StyleSheet.create({
   container: { gap: Spacing.one },
   field: { minHeight: 50, justifyContent: 'center', paddingHorizontal: Spacing.three, borderWidth: 1, borderRadius: 12 },
-  scrim: { flex: 1, justifyContent: 'flex-end', backgroundColor: '#0008' },
+  scrim: { flex: 1, justifyContent: 'flex-end' },
   sheet: { padding: Spacing.four, gap: Spacing.three, borderTopLeftRadius: 20, borderTopRightRadius: 20 },
 });
