@@ -1,7 +1,8 @@
 import { useRef } from 'react';
+import { Linking } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 
-import { isAllowedRazorpayNavigation } from './recharge-workflows.mjs';
+import { getRazorpayUpiHandoffUrl, isAllowedRazorpayNavigation } from './recharge-workflows.mjs';
 
 export type RazorpayCheckoutResult = {
   razorpay_order_id: string;
@@ -66,6 +67,11 @@ export function RazorpayCheckout({
 
   function handleNavigation(request: { url: string }) {
     if (isAllowedRazorpayNavigation(request.url)) return true;
+    const upiUrl = getRazorpayUpiHandoffUrl(request.url);
+    if (upiUrl) {
+      void Linking.openURL(upiUrl).catch(() => onFailure('Unable to open a UPI payment app.'));
+      return false;
+    }
     onFailure('Blocked unexpected navigation from Razorpay checkout.');
     return false;
   }
@@ -73,6 +79,11 @@ export function RazorpayCheckout({
   function handleNewWindow(event: { nativeEvent: { targetUrl: string } }) {
     const targetUrl = event.nativeEvent.targetUrl;
     if (!isAllowedRazorpayNavigation(targetUrl)) {
+      const upiUrl = getRazorpayUpiHandoffUrl(targetUrl);
+      if (upiUrl) {
+        void Linking.openURL(upiUrl).catch(() => onFailure('Unable to open a UPI payment app.'));
+        return;
+      }
       onFailure('Blocked an unexpected new window from Razorpay checkout.');
       return;
     }
@@ -84,12 +95,9 @@ export function RazorpayCheckout({
       source={{ html }}
       javaScriptEnabled
       ref={webViewRef}
-      // The package opens URLs outside originWhitelist with Linking; these patterns route common
-      // checkout navigation through the strict host/scheme check below instead of opening externally.
+      // Keep non-HTTP schemes in the WebView routing path so they are validated before any handoff.
       originWhitelist={[
         'about:blank', 'http://*', 'https://*', 'upi://*', 'intent://*',
-        'tel:*', 'mailto:*', 'sms:*', 'file://*', 'content://*', 'market://*',
-        'data:*', 'blob:*', 'javascript:*',
       ]}
       onShouldStartLoadWithRequest={handleNavigation}
       onOpenWindow={handleNewWindow}

@@ -10,6 +10,7 @@ import {
   createRechargeSessionGuard,
   describeRechargeStatus,
   getRechargeCreateAttempt,
+  getRazorpayUpiHandoffUrl,
   isDefinitiveRechargeValidationError,
   isAllowedRazorpayNavigation,
   isRechargeSettled,
@@ -66,6 +67,27 @@ test('native checkout navigation allows only Razorpay checkout origins and inlin
     'javascript:alert(1)',
     'not a url',
   ]) assert.equal(isAllowedRazorpayNavigation(url), false, url);
+});
+
+test('native checkout accepts structurally valid Razorpay UPI handoffs only', () => {
+  assert.equal(
+    getRazorpayUpiHandoffUrl('upi://pay?pa=worli.dairy%40okaxis&pn=Worli%20Dairy&cu=INR'),
+    'upi://pay?pa=worli.dairy%40okaxis&pn=Worli%20Dairy&cu=INR',
+  );
+  assert.equal(
+    getRazorpayUpiHandoffUrl('intent://pay?pa=merchant%40okaxis&cu=INR#Intent;scheme=upi;package=com.phonepe.app;end'),
+    'upi://pay?pa=merchant%40okaxis&cu=INR',
+  );
+  for (const url of [
+    'upi://pay?pa=merchant',
+    'upi://evil?pa=merchant%40okaxis',
+    'upi://pay?pa=merchant%40okaxis&cu=USD',
+    'intent://pay?pa=merchant%40okaxis#Intent;scheme=https;package=com.phonepe.app;end',
+    'intent://pay?pa=merchant%40okaxis#Intent;scheme=upi;package=com.attacker.app;end',
+    'intent://pay?pa=merchant%40okaxis#Intent;scheme=upi;S.browser_fallback_url=https://evil.example;end',
+    'https://evil.example/?redirect=upi://pay?pa=merchant%40okaxis',
+    'javascript:alert(1)',
+  ]) assert.equal(getRazorpayUpiHandoffUrl(url), null, url);
 });
 
 async function importTypeScriptSource(source) {
