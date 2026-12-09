@@ -8,7 +8,8 @@
     "typecheck": "tsc --noEmit",
     "test": "jest",
     "test:watch": "jest --watch",
-    "seed": "tsx src/seed/run.ts"
+    "seed": "tsx src/seed/run.ts",
+    "seed:submission": "tsx src/seed/run-submission.ts"
   },
   "type": "commonjs",
   "dependencies": {
