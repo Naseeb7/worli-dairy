@@ -17,6 +17,8 @@ import { Order } from "../orders/order.model";
 import { Offer } from "./offer.model";
 import { OfferCustomerUsage } from "./offer-customer-usage.model";
 import { OfferRedemption } from "./offer-redemption.model";
+import { getSettings } from "../settings/settings.service";
+import { businessTimeAt } from "../../utils/business-time";
 
 const dateTime = z.string().datetime({ offset: true }).transform((value) => new Date(value));
 const offerFields = {
@@ -150,7 +152,12 @@ async function requireOffer(id: string, session?: mongoose.ClientSession) {
   return offer;
 }
 
-export async function createOffer(input: CreateOfferInput, adminId: string): Promise<AdminOfferContract> {
+export async function createOffer(input: CreateOfferInput, adminId: string, now = new Date()): Promise<AdminOfferContract> {
+  const settings = await getSettings(now);
+  const today = businessTimeAt(now, settings.timezone).date;
+  if (businessTimeAt(input.startsAt, settings.timezone).date < today) {
+    throw new AppError(400, API_ERROR_CODES.VALIDATION_ERROR, "Offer start date cannot be before today's business date");
+  }
   const offer = await Offer.create({
     ...input,
     createdBy: new mongoose.Types.ObjectId(adminId),
@@ -190,13 +197,14 @@ export async function listEligibleConsumerOffers(
         }];
       }
     }
+    return [];
   }
   if (typeof transactionAmountPaise !== "number" || !Number.isSafeInteger(transactionAmountPaise) || transactionAmountPaise <= 0) {
     throw new AppError(400, API_ERROR_CODES.VALIDATION_ERROR, "Transaction amount must be a positive safe integer");
   }
   const userObjectId = new mongoose.Types.ObjectId(userId);
   const offers = await Offer.find({
-    type: transactionType === "order" ? "order_discount" : "recharge_bonus",
+    type: "recharge_bonus",
     status: { $in: ["scheduled", "active"] },
     startsAt: { $lte: now },
     endsAt: { $gt: now },
@@ -214,9 +222,7 @@ export async function listEligibleConsumerOffers(
     }
     const usage = await OfferCustomerUsage.findOne({ offerId: offer._id, userId: userObjectId }).lean();
     if ((usage?.usageCount ?? 0) >= offer.perCustomerUsageLimit) continue;
-    const savings = transactionType === "order"
-      ? calculateAppliedOfferAmountPaise(offer, transactionAmountPaise)
-      : calculateRechargeBonusPaise(offer, transactionAmountPaise);
+    const savings = calculateRechargeBonusPaise(offer, transactionAmountPaise);
     if (savings <= 0) continue;
     eligible.push({
       id: String(offer._id),
@@ -247,12 +253,20 @@ export async function getOffer(id: string, now = new Date()): Promise<AdminOffer
 
 export async function updateOffer(id: string, input: PatchOfferInput, adminId: string, now = new Date()): Promise<AdminOfferContract> {
   if (!mongoose.isValidObjectId(id)) throw notFound();
+  const settings = await getSettings(now);
+  const today = businessTimeAt(now, settings.timezone).date;
   const session = await mongoose.startSession();
   let updated: Record<string, any> | null = null;
   try {
     await session.withTransaction(async () => {
       const offer = await Offer.findById(id).session(session);
       if (!offer) throw notFound();
+
+      const nextStartDate = businessTimeAt(input.startsAt ?? offer.startsAt, settings.timezone).date;
+      const existingStartDate = businessTimeAt(offer.startsAt, settings.timezone).date;
+      if (nextStartDate < today && nextStartDate !== existingStartDate) {
+        throw new AppError(400, API_ERROR_CODES.VALIDATION_ERROR, "Offer start date cannot be changed to a past business date");
+      }
 
       const nextLimit = input.perCustomerUsageLimit ?? offer.perCustomerUsageLimit;
       if (nextLimit < offer.perCustomerUsageLimit) {
