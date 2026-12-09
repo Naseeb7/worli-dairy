@@ -7,19 +7,12 @@ import { AppScreen } from '@/components/ui/app-screen';
 import { StatePanel } from '@/components/ui/state-panel';
 import { Text } from '@/components/ui/text';
 import { Spacing } from '@/constants/theme';
-import type { UserRole } from '@/types/api';
 import { requestOtp } from './api';
-import { WORKSPACE_PATHS } from './role-access';
+import { getWorkspacePath } from './role-access';
 import { useSession } from './session-context';
 import { useTheme } from '@/hooks/use-theme';
 
-const roleLabels: Record<UserRole, string> = {
-  consumer: 'CONSUMER',
-  rider: 'RIDER',
-  admin: 'ADMIN',
-};
-
-export function OtpSignInScreen({ role }: { role: UserRole }) {
+export function OtpSignInScreen() {
   const theme = useTheme();
   const router = useRouter();
   const { signIn } = useSession();
@@ -54,8 +47,10 @@ export function OtpSignInScreen({ role }: { role: UserRole }) {
     setError('');
     setBusy(true);
     try {
-      await signIn(phone.trim(), otp.trim(), role);
-      router.replace(WORKSPACE_PATHS[role]);
+      const role = await signIn(phone.trim(), otp.trim());
+      const workspacePath = getWorkspacePath(role);
+      if (!workspacePath) throw new Error('This account has an unsupported role. Contact support.');
+      router.replace(workspacePath);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not sign in. Try again.');
     } finally {
@@ -67,7 +62,6 @@ export function OtpSignInScreen({ role }: { role: UserRole }) {
   return (
     <AppScreen>
       <View style={styles.header}>
-        <Text variant="caption" style={{ color: theme.primary, fontWeight: '700' }}>{roleLabels[role]}</Text>
         <Text variant="title">Sign in</Text>
         <Text style={{ color: theme.textSecondary }}>Use the phone number on your Worli Dairy account.</Text>
         <Text style={{ color: theme.textSecondary }}>For seeded demo accounts, use assignment OTP 123456.</Text>

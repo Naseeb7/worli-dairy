@@ -19,7 +19,6 @@ export default function AdminLayout() {
       <Tabs.Screen name="offers" options={{ href: null }} />
       <Tabs.Screen name="rewards" options={{ href: null }} />
       <Tabs.Screen name="settings" options={{ href: null }} />
-      <Tabs.Screen name="sign-in" options={{ href: null }} />
     </Tabs>
   </RoleRouteGuard>;
 }

@@ -1,40 +1,76 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { getRoleRouteRedirect, hasExpectedRole } from './role-access.ts';
+import { getRoleRouteRedirect, getWorkspacePath, isSupportedUserRole } from './role-access.ts';
 
 const roles = ['consumer', 'rider', 'admin'];
 
-test('role sign-in accepts only an account with the expected role', () => {
-  for (const expectedRole of roles) {
-    for (const actualRole of roles) {
-      assert.equal(hasExpectedRole(actualRole, expectedRole), actualRole === expectedRole);
-    }
-  }
+test('unauthenticated workspace access redirects to the global sign-in route', () => {
+  for (const role of roles) assert.equal(getRoleRouteRedirect(role, false, null), '/sign-in');
 });
 
-test('unauthenticated workspace access redirects to that role sign-in', () => {
-  assert.equal(getRoleRouteRedirect('consumer', false, null, false), '/consumer/sign-in');
-  assert.equal(getRoleRouteRedirect('rider', false, null, false), '/rider/sign-in');
-  assert.equal(getRoleRouteRedirect('admin', false, null, false), '/admin/sign-in');
-});
+for (const role of roles) {
+  test(`successful ${role} authentication routes to the ${role} workspace`, () => {
+    assert.equal(getWorkspacePath(role), `/${role}`);
+  });
+}
 
-test('unauthenticated users can remain on role-specific sign-in routes', () => {
-  for (const role of roles) {
-    assert.equal(getRoleRouteRedirect(role, false, null, true), null);
-  }
-});
-
-test('authenticated role mismatch redirects to the signed-in role workspace', () => {
+test('authenticated users entering another role workspace are redirected to their own', () => {
   for (const requiredRole of roles) {
     for (const userRole of roles) {
       const expected = requiredRole === userRole ? null : `/${userRole}`;
-      assert.equal(getRoleRouteRedirect(requiredRole, true, userRole, false), expected);
+      assert.equal(getRoleRouteRedirect(requiredRole, true, userRole), expected);
     }
   }
 });
 
-test('an authenticated user visiting a sign-in route is sent to their workspace', () => {
-  assert.equal(getRoleRouteRedirect('consumer', true, 'consumer', true), '/consumer');
-  assert.equal(getRoleRouteRedirect('rider', true, 'rider', true), '/rider');
-  assert.equal(getRoleRouteRedirect('admin', true, 'admin', true), '/admin');
+test('unsupported or missing roles are rejected and never produce a workspace redirect', () => {
+  for (const role of [undefined, null, '', 'superuser']) {
+    assert.equal(isSupportedUserRole(role), false);
+    assert.equal(getWorkspacePath(role), null);
+    assert.equal(getRoleRouteRedirect('consumer', true, role), '/sign-in');
+  }
+});
+
+test('authentication uses the verified token to fetch and validate the backend user role', async () => {
+  const session = await readFile(new URL('./session-context.tsx', import.meta.url), 'utf8');
+  const signIn = await readFile(new URL('../../app/sign-in.tsx', import.meta.url), 'utf8');
+  const otpScreen = await readFile(new URL('./otp-sign-in-screen.tsx', import.meta.url), 'utf8');
+  assert.match(session, /verifyOtp\(phone, otp\)/);
+  assert.match(session, /getCurrentUser\(token\)/);
+  assert.match(session, /isSupportedUserRole\(currentUser\.role\)/);
+  assert.match(session, /return currentUser\.role/);
+  assert.match(otpScreen, /const role = await signIn\(phone\.trim\(\), otp\.trim\(\)\)/);
+  assert.match(otpScreen, /router\.replace\(workspacePath\)/);
+  assert.doesNotMatch(otpScreen, /expectedRole|roleLabels/);
+  assert.match(signIn, /OtpSignInScreen/);
+});
+
+test('workspace guards use only the global sign-in route and layouts contain no sign-in tabs', async () => {
+  const guard = await readFile(new URL('../../components/auth/role-route-guard.tsx', import.meta.url), 'utf8');
+  assert.match(guard, /getRoleRouteRedirect\(role, Boolean\(accessToken\), user\?\.role\)/);
+  assert.doesNotMatch(guard, /useSegments|sign-in/);
+  for (const role of roles) {
+    const layout = await readFile(new URL(`../../app/${role}/_layout.tsx`, import.meta.url), 'utf8');
+    assert.doesNotMatch(layout, /Tabs\.Screen name="sign-in"/);
+  }
+  assert.equal(getRoleRouteRedirect('rider', false, null), '/sign-in');
+});
+
+test('sign-out clears session and replaces the route with the welcome screen', async () => {
+  const session = await readFile(new URL('./session-context.tsx', import.meta.url), 'utf8');
+  const account = await readFile(new URL('../../app/consumer/account.tsx', import.meta.url), 'utf8');
+  const sharedAccount = await readFile(new URL('./role-account-screen.tsx', import.meta.url), 'utf8');
+  assert.match(session, /signOut\(\)\s*\{\s*setAccessToken\(null\);\s*setUser\(null\);/);
+  assert.match(account, /signOut\(\);\s*router\.replace\('\/'\)/);
+  assert.match(sharedAccount, /signOut\(\);\s*router\.replace\('\/'\)/);
+});
+
+test('welcome screen offers one global sign-in action and Consumer Home has no sign-in fallback', async () => {
+  const welcome = await readFile(new URL('../../app/index.tsx', import.meta.url), 'utf8');
+  const consumerHome = await readFile(new URL('../../app/consumer/index.tsx', import.meta.url), 'utf8');
+  assert.match(welcome, /href="\/sign-in"/);
+  assert.match(welcome, /title="Sign in"/);
+  assert.doesNotMatch(welcome, /Choose your workspace|USER_ROLES/);
+  assert.doesNotMatch(consumerHome, /ConsumerSignInScreen|sign-in/);
 });

@@ -2,12 +2,12 @@ import { createContext, useContext, useMemo, useState, type ReactNode } from 're
 
 import type { UserRole } from '@/types/api';
 import { getCurrentUser, verifyOtp, type CurrentUser } from './api';
-import { hasExpectedRole, roleDisplayName } from './role-access';
+import { isSupportedUserRole } from './role-access';
 
 type Session = {
   accessToken: string | null;
   user: CurrentUser | null;
-  signIn(phone: string, otp: string, expectedRole: UserRole): Promise<void>;
+  signIn(phone: string, otp: string): Promise<UserRole>;
   signOut(): void;
 };
 
@@ -20,14 +20,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const session = useMemo<Session>(() => ({
     accessToken,
     user,
-    async signIn(phone, otp, expectedRole) {
+    async signIn(phone, otp) {
       const token = await verifyOtp(phone, otp);
       const currentUser = await getCurrentUser(token);
-      if (!hasExpectedRole(currentUser.role, expectedRole)) {
-        throw new Error(`This account does not have ${roleDisplayName(expectedRole)} access.`);
-      }
+      if (!isSupportedUserRole(currentUser.role)) throw new Error('This account has an unsupported role. Contact support.');
       setAccessToken(token);
       setUser(currentUser);
+      return currentUser.role;
     },
     signOut() {
       setAccessToken(null);

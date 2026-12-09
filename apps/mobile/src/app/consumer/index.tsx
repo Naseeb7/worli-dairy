@@ -15,7 +15,6 @@ import { getConsumerRewardSummary, getWallet, listProducts, listSubscriptions } 
 import type { Product, Subscription, Wallet } from '@/features/consumer/types';
 import type { ConsumerRewardSummaryContract } from '@worli-dairy/shared';
 import { useTheme } from '@/hooks/use-theme';
-import ConsumerSignInScreen from './sign-in';
 
 type HomeData = { wallet: Wallet; subscriptions: Subscription[]; products: Product[]; rewards: ConsumerRewardSummaryContract | null };
 
@@ -58,7 +57,6 @@ export default function ConsumerHome() {
     void load();
   }, [load]));
 
-  if (!accessToken) return <ConsumerSignInScreen />;
   if (loading) return <AppScreen><StatePanel kind="loading" title="Loading your home" message="Getting your wallet and subscriptions." /></AppScreen>;
   if (error) return <AppScreen><StatePanel kind="error" title="Home could not load" message={error} /><ActionButton onPress={() => void load()} title="Try again" /></AppScreen>;
   if (!data) return <AppScreen><StatePanel title="No overview available" message="Try again to load your account." /><ActionButton onPress={() => void load()} title="Try again" /></AppScreen>;

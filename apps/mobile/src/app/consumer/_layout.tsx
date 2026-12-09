@@ -10,7 +10,6 @@ export default function ConsumerLayout() {
       <Tabs.Screen name="subscriptions" options={{ title: 'Subscriptions' }} />
       <Tabs.Screen name="wallet" options={{ title: 'Wallet' }} />
       <Tabs.Screen name="account" options={{ title: 'Account' }} />
-      <Tabs.Screen name="sign-in" options={{ href: null }} />
       <Tabs.Screen name="create-subscription" options={{ href: null }} />
       <Tabs.Screen name="subscription/[id]" options={{ href: null }} />
       <Tabs.Screen name="add-on" options={{ href: null }} />

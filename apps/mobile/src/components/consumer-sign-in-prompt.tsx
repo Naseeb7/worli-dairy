@@ -12,7 +12,7 @@ export function ConsumerSignInPrompt({ title = 'Sign in required' }: { title?: s
       <View style={{ gap: 16, paddingTop: 24 }}>
         <Text variant="title">{title}</Text>
         <StatePanel title="Sign in to continue" message="Use your Consumer account to view this information." />
-        <Link href="/consumer/sign-in" asChild>
+        <Link href="/sign-in" asChild>
           <ActionButton title="Sign in" />
         </Link>
       </View>
