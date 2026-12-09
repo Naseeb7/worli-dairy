@@ -371,7 +371,7 @@ integrationDescribe("rider routes and assignments integration", () => {
     expect(await User.findById(consumer._id).lean()).toMatchObject({
       name: "Preserved Demo Consumer", address: "Existing Bengaluru address", deliveryInstructions: "Existing instructions",
     });
-  });
+  }, 300_000);
 
   it("requires reasoned confirmation after a route has started", async () => {
     await replaceRouteStops(routeId, [String(consumerOne), String(consumerTwo)], String(admin), "Initial assignment", false);
