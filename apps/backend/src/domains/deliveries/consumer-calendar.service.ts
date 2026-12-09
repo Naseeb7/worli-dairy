@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import { API_ERROR_CODES, type ConsumerCalendarEntry } from "@worli-dairy/shared";
 import { AppError } from "../../middleware/error-handler";
+import { addBusinessDays } from "../../utils/business-time";
 import { Order } from "../orders/order.model";
 import { OrderGenerationItem, OrderGenerationRun } from "../orders/order-generation.model";
 
@@ -57,7 +58,17 @@ export async function listConsumerDeliveryCalendar(
       continue;
     }
     if (order.status === "cancelled") {
-      entries.push({ deliveryDate: order.deliveryDate, status: "skipped", orderId: String(order._id), ...(order.cancellationReason ? { reason: order.cancellationReason } : {}) });
+      entries.push({
+        deliveryDate: order.deliveryDate,
+        status: "cancelled",
+        orderId: String(order._id),
+        ...(order.cancellationReason ? { reason: order.cancellationReason } : {}),
+        items: order.items.map((item: any) => ({
+          productId: String(item.productId), productName: item.productName,
+          quantity: item.productQuantity * item.subscriptionQuantity, unit: item.productUnit,
+        })),
+        totalAmountPaise: order.totalAmountPaise,
+      });
       continue;
     }
     if (order.deliveryStatus === "delivered") {
@@ -108,4 +119,18 @@ export async function listConsumerDeliveryCalendar(
     entries.push({ deliveryDate: date, status: "skipped", reason: [...new Set(reasons)].join(", ") });
   }
   return entries.sort((left, right) => right.deliveryDate.localeCompare(left.deliveryDate));
+}
+
+export async function getConsumerUpcomingDelivery(userId: string, businessDate: string) {
+  const entries = await listConsumerDeliveryCalendar(userId, businessDate, addBusinessDays(businessDate, 366));
+  const upcomingEntries = entries.filter((entry) => entry.status === "upcoming" || entry.status === "pending_review");
+  const deliveryDate = upcomingEntries.reduce<string | null>(
+    (earliest, entry) => earliest === null || entry.deliveryDate < earliest ? entry.deliveryDate : earliest,
+    null,
+  );
+  return {
+    businessDate,
+    deliveryDate,
+    entries: deliveryDate ? upcomingEntries.filter((entry) => entry.deliveryDate === deliveryDate) : [],
+  };
 }

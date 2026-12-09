@@ -344,8 +344,12 @@ export async function submitRiderDeliveryAction(
   return { action: deliveryActionDto(result.action), replayed: result.replayed };
 }
 
-export async function processDeliveryLockout(now = new Date()) {
-  const orders = await Order.find({ status: "scheduled", deliveryStatus: "open" }).lean();
+export async function processDeliveryLockout(now = new Date(), assignedRiderId?: string) {
+  const orders = await Order.find({
+    status: "scheduled",
+    deliveryStatus: "open",
+    ...(assignedRiderId ? { assignedRiderId } : {}),
+  }).lean();
   let marked = 0;
   for (const order of orders) {
     const lockoutAt = await lockoutForOrder(order);

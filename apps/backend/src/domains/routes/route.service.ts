@@ -357,7 +357,16 @@ export async function startRiderRoute(routeId: string, riderId: string, now = ne
       const existingShift = await RiderRouteShift.findOne({ routeId, deliveryDate: settings.lastBusinessDate }).session(session).lean();
       if (existingShift) return existingShift;
 
-      const lockoutAt = instantAtBusinessTime(settings.lastBusinessDate, "07:00", settings.timezone);
+      const assignedOrder = await Order.findOne({
+        deliveryDate: settings.lastBusinessDate,
+        assignedRouteId: routeId,
+        status: "scheduled",
+      }).select("generationRunId").session(session).lean();
+      const generationRun = assignedOrder?.generationRunId
+        ? await (await import("../orders/order-generation.model.js")).OrderGenerationRun.findById(assignedOrder.generationRunId).select("settingsSnapshot").session(session).lean()
+        : null;
+      const timezone = generationRun?.settingsSnapshot?.timezone ?? settings.timezone;
+      const lockoutAt = instantAtBusinessTime(settings.lastBusinessDate, "07:00", timezone);
       if (now.getTime() >= lockoutAt.getTime()) {
         throw new AppError(409, API_ERROR_CODES.DELIVERY_ACTION_CONFLICT, "Routes cannot be started at or after the rider lockout");
       }

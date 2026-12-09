@@ -116,7 +116,7 @@ export interface OrderLineContract {
   lineTotalPaise: number;
 }
 
-export type ConsumerCalendarStatus = "upcoming" | "pending_review" | "delivered" | "skipped" | "not_delivered";
+export type ConsumerCalendarStatus = "upcoming" | "pending_review" | "delivered" | "skipped" | "not_delivered" | "cancelled";
 export interface ConsumerCalendarEntry {
   deliveryDate: string;
   status: ConsumerCalendarStatus;
@@ -128,6 +128,12 @@ export interface ConsumerCalendarEntry {
   subtotalAmountPaise?: number;
   discountAmountPaise?: number;
   offerRedemptionId?: string;
+}
+
+export interface ConsumerUpcomingDeliveryContract {
+  businessDate: string;
+  deliveryDate: string | null;
+  entries: ConsumerCalendarEntry[];
 }
 
 export interface ConsumerAddOnContract {

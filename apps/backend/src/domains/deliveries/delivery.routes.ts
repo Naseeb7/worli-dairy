@@ -7,7 +7,8 @@ import { getValidated, validateRequest } from "../../middleware/validate-request
 import { sendSuccess } from "../../utils/api-response";
 import { MAX_AUDIT_REASON_LENGTH } from "../../utils/validation-limits";
 import { listTodayAssignedRouteStates, startRiderRoute } from "../routes/route.service";
-import { listConsumerDeliveryCalendar } from "./consumer-calendar.service";
+import { getConsumerUpcomingDelivery, listConsumerDeliveryCalendar } from "./consumer-calendar.service";
+import { getActiveBusinessSettings } from "../settings/business-calendar.service";
 import {
   listPendingDeliveryReviews,
   listDeliveryActionHistory,
@@ -69,11 +70,16 @@ consumerRouter.get("/calendar", authenticate, authorizeRole("consumer"), validat
   sendSuccess(res, { entries: await listConsumerDeliveryCalendar(req.user!.id, query.from, query.to) });
 });
 
+consumerRouter.get("/calendar/upcoming", authenticate, authorizeRole("consumer"), async (req, res) => {
+  const settings = await getActiveBusinessSettings();
+  sendSuccess(res, await getConsumerUpcomingDelivery(req.user!.id, settings.lastBusinessDate));
+});
+
 riderRouter.use(authenticate, authorizeRole("rider"));
 riderRouter.get("/today", async (req, res) => {
   const now = new Date();
   const deliveryWindow = await getTodayRiderDeliveryWindow(req.user!.id, now);
-  if (deliveryWindow.state === "closed") await processDeliveryLockout(now);
+  if (deliveryWindow.state === "closed") await processDeliveryLockout(now, req.user!.id);
   sendSuccess(res, {
     stops: await listTodayDeliveryStops(req.user!.id, now),
     deliveryWindow,
