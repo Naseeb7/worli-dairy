@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Modal, RefreshControl, StyleSheet, TextInput, View } from 'react-native';
 
 import { ConsumerSignInPrompt } from '@/components/consumer-sign-in-prompt';
@@ -15,8 +15,6 @@ import {
   listConsumerEligibleOffers,
   getWalletRecharge,
   getWallet,
-  listProducts,
-  listSubscriptions,
   listWalletRecharges,
   listWalletTransactions,
   verifyWalletRecharge,
@@ -37,8 +35,6 @@ import type { Recharge, RechargeCreation, Wallet, WalletTransaction } from '@/fe
 import type { ConsumerOfferContract } from '@worli-dairy/shared';
 import { useTheme } from '@/hooks/use-theme';
 import { useNotification } from '@/components/ui/notification-popup';
-import { calculateDailySubscriptionCost } from '@/features/consumer/subscription-cost';
-import type { Product, Subscription } from '@/features/consumer/types';
 
 type CreateAttempt = { amountPaise: number; idempotencyKey: string; rechargeId?: string };
 type CheckoutAttempt = { recharge: RechargeCreation; result?: RazorpayCheckoutResult };
@@ -73,7 +69,6 @@ function ConsumerWalletSession({
   const [transactions, setTransactions] = useState<WalletTransaction[]>([]);
   const [recharges, setRecharges] = useState<Recharge[]>([]);
   const [amount, setAmount] = useState('');
-  const amountInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
   const [createAttempt, setCreateAttempt] = useState<CreateAttempt | null>(null);
   const [checkoutAttempt, setCheckoutAttempt] = useState<CheckoutAttempt | null>(null);
   const [checkoutVisible, setCheckoutVisible] = useState(false);
@@ -83,7 +78,6 @@ function ConsumerWalletSession({
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [lowBalanceThresholdPaise, setLowBalanceThresholdPaise] = useState<number | null>(null);
   const [error, setError] = useState('');
   const [rechargeOffers, setRechargeOffers] = useState<ConsumerOfferContract[] | null>(null);
   const [offersAmountPaise, setOffersAmountPaise] = useState<number | null>(null);
@@ -125,26 +119,10 @@ function ConsumerWalletSession({
     else if (!checkoutVisibleRef.current) setLoading(true);
     setError('');
     try {
-      const [[balance, history, rechargeHistory], lowBalanceInputs] = await Promise.all([
-        Promise.all([getWallet(accessToken), listWalletTransactions(accessToken), listWalletRecharges(accessToken)]),
-        Promise.allSettled([listSubscriptions(accessToken), listProducts()]),
+      const [balance, history, rechargeHistory] = await Promise.all([
+        getWallet(accessToken), listWalletTransactions(accessToken), listWalletRecharges(accessToken),
       ]);
       if (!isCurrentSession()) return;
-      const [subscriptionsResult, productsResult] = lowBalanceInputs;
-      if (subscriptionsResult.status === 'rejected' && isUnauthorizedError(subscriptionsResult.reason)) {
-        signOut();
-        return;
-      }
-      if (subscriptionsResult.status === 'fulfilled' && productsResult.status === 'fulfilled') {
-        const activeSubscriptions = subscriptionsResult.value.filter((subscription: Subscription) => subscription.status === 'active');
-        const activeProducts = productsResult.value.filter((product: Product) => product.isActive);
-        const productById = new Map(activeProducts.map((product: Product) => [product._id, product]));
-        const dailyCostPaise = calculateDailySubscriptionCost(activeSubscriptions, productById);
-        const twoDayCostPaise = dailyCostPaise === null ? null : dailyCostPaise * 2;
-        setLowBalanceThresholdPaise(twoDayCostPaise !== null && Number.isFinite(twoDayCostPaise) && twoDayCostPaise <= Number.MAX_SAFE_INTEGER ? twoDayCostPaise : null);
-      } else {
-        setLowBalanceThresholdPaise(null);
-      }
       const savedAttempt = await getRechargeAttempt(user.id);
       if (!isCurrentSession()) return;
       setWallet(balance);
@@ -402,21 +380,12 @@ function ConsumerWalletSession({
         <Text style={{ color: theme.textSecondary }}>Current balance</Text>
         <Text variant="title" style={{ color: theme.primary }}>{formatRupees(wallet.balancePaise)}</Text>
         <ActionButton title="Refresh wallet" onPress={() => void load()} disabled={busy} />
-        {lowBalanceThresholdPaise !== null && wallet.balancePaise < lowBalanceThresholdPaise ? (
-          <View style={[styles.lowBalanceWarning, { borderColor: theme.danger, backgroundColor: theme.backgroundElement }]}>
-            <Text accessibilityRole="alert" style={{ color: theme.danger, fontWeight: '700' }}>
-              Low wallet balance. Your balance is below two days of active subscription costs ({formatRupees(Math.ceil(lowBalanceThresholdPaise))}).
-            </Text>
-            <ActionButton title="Recharge wallet" onPress={() => amountInputRef.current?.focus()} disabled={busy} />
-          </View>
-        ) : null}
       </View>
 
       <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
         <Text variant="heading">Recharge wallet</Text>
         <Text style={{ color: theme.textSecondary }}>Enter an amount in rupees. The backend validates its configured amount limits.</Text>
         <TextInput
-          ref={amountInputRef}
           accessibilityLabel="Recharge amount in rupees"
           keyboardType="decimal-pad"
           value={amount}
@@ -517,7 +486,6 @@ function ConsumerWalletSession({
 
 const styles = StyleSheet.create({
   header: { gap: Spacing.two, paddingTop: Spacing.two },
-  lowBalanceWarning: { borderWidth: 1, borderRadius: 12, padding: Spacing.three, gap: Spacing.two },
   card: { padding: Spacing.three, borderWidth: 1, borderRadius: 14, gap: Spacing.two },
   amountInput: { minHeight: 52, borderWidth: 1, borderRadius: 12, paddingHorizontal: Spacing.three, fontSize: 18 },
   transaction: { padding: Spacing.three, borderWidth: 1, borderRadius: 14, gap: Spacing.two },

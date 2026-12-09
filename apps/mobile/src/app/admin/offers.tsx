@@ -10,9 +10,11 @@ import { Text } from '@/components/ui/text';
 import { Spacing } from '@/constants/theme';
 import { isUnauthorizedError } from '@/features/auth/api';
 import { useSession } from '@/features/auth/session-context';
-import { createAdminOffer, getAdminOfferUsage, listAdminOffers, updateAdminOffer, type AdminOfferInput } from '@/features/admin/api';
+import { createAdminOffer, getAdminBusinessSettings, getAdminOfferUsage, listAdminOffers, updateAdminOffer, type AdminOfferInput } from '@/features/admin/api';
 import { formatRupees } from '@/features/consumer/format';
 import { useTheme } from '@/hooks/use-theme';
+import { BusinessDateTimeField, businessDateTimeParts } from '@/components/ui/business-date-time-field';
+import { businessDateAt } from '@/features/business-date';
 
 type OfferDraft = {
   name: string;
@@ -48,6 +50,7 @@ export default function AdminOffersScreen() {
   const theme = useTheme();
   const { accessToken, signOut } = useSession();
   const [offers, setOffers] = useState<AdminOfferContract[]>([]);
+  const [businessTimezone, setBusinessTimezone] = useState('');
   const [usage, setUsage] = useState<Record<string, OfferUsageReportContract>>({});
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -61,11 +64,12 @@ export default function AdminOffersScreen() {
     if (!accessToken) { setLoading(false); setError('An Admin session is required.'); return; }
     setLoading(true); setError('');
     try {
-      const nextOffers = await listAdminOffers(accessToken);
+      const [nextOffers, settings] = await Promise.all([listAdminOffers(accessToken), getAdminBusinessSettings(accessToken)]);
       const usageReports = await Promise.all(nextOffers.map(async (offer) => [
         offer.id, await getAdminOfferUsage(accessToken, offer.id),
       ] as const));
       setOffers(nextOffers);
+      setBusinessTimezone(settings.timezone);
       setUsage(Object.fromEntries(usageReports));
     } catch (cause) {
       if (isUnauthorizedError(cause)) signOut();
@@ -75,8 +79,14 @@ export default function AdminOffersScreen() {
 
   useFocusEffect(useCallback(() => { void load(); }, [load]));
 
-  function openNewForm() { setEditingOffer(null); setDraft(NEW_DRAFT); setFormOpen(true); setError(''); setSuccess(''); }
-  function openEditForm(offer: AdminOfferContract) { setEditingOffer(offer); setDraft(draftFromOffer(offer)); setFormOpen(true); setError(''); setSuccess(''); }
+  function openNewForm() {
+    if (!businessTimezone) { setError('Business timezone is unavailable. Reload offer settings before editing offers.'); return; }
+    setEditingOffer(null); setDraft(NEW_DRAFT); setFormOpen(true); setError(''); setSuccess('');
+  }
+  function openEditForm(offer: AdminOfferContract) {
+    if (!businessTimezone) { setError('Business timezone is unavailable. Reload offer settings before editing offers.'); return; }
+    setEditingOffer(offer); setDraft(draftFromOffer(offer)); setFormOpen(true); setError(''); setSuccess('');
+  }
   function change<K extends keyof OfferDraft>(key: K, value: OfferDraft[K]) { setDraft((current) => ({ ...current, [key]: value })); }
 
   async function saveOffer() {
@@ -90,6 +100,16 @@ export default function AdminOffersScreen() {
     }
     if (!isOffsetDateTime(draft.startsAt) || !isOffsetDateTime(draft.endsAt) || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
       setError('Enter valid ISO date-times with a timezone offset; the end must follow the start.'); return;
+    }
+    if (!businessTimezone) { setError('Business timezone is unavailable. Reload offer settings before saving.'); return; }
+    const today = businessDateAt(new Date(), businessTimezone);
+    const startBusinessDate = businessDateTimeParts(draft.startsAt, businessTimezone)?.date;
+    const existingBusinessDate = editingOffer ? businessDateTimeParts(editingOffer.startsAt, businessTimezone)?.date : undefined;
+    if (startBusinessDate && startBusinessDate < today && startBusinessDate !== existingBusinessDate) {
+      setError(editingOffer
+        ? 'The start date cannot be changed to another past business date.'
+        : 'The offer start date cannot be before today in the business timezone.');
+      return;
     }
     const input: AdminOfferInput = {
       name: draft.name.trim(),
@@ -119,7 +139,7 @@ export default function AdminOffersScreen() {
       <Text style={{ color: theme.textSecondary }}>Eligibility and savings are calculated and enforced by the backend.</Text>
       {error ? <StatePanel kind="error" title="Offer update needs attention" message={error} /> : null}
       {success ? <StatePanel kind="success" title="Offer saved" message={success} /> : null}
-      <ActionButton title={formOpen ? 'Close offer form' : 'Create offer'} onPress={() => formOpen ? setFormOpen(false) : openNewForm()} disabled={busy} />
+      <ActionButton title={formOpen ? 'Close offer form' : 'Create offer'} onPress={() => formOpen ? setFormOpen(false) : openNewForm()} disabled={busy || (!formOpen && !businessTimezone)} />
       {formOpen ? <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
         <Text variant="heading">{editingOffer ? `Edit ${editingOffer.name}` : 'New offer'}</Text>
         <Field label="Name" value={draft.name} onChangeText={(v) => change('name', v)} theme={theme} />
@@ -129,8 +149,20 @@ export default function AdminOffersScreen() {
         <ChoiceGroup label="Value type" values={OFFER_VALUE_TYPES} selected={draft.valueType} labels={{ fixed_paise: 'Fixed paise', percentage: 'Percentage' }} onSelect={(v) => change('valueType', v)} />
         <Field label={draft.valueType === 'fixed_paise' ? 'Value (paise)' : 'Value (percent)'} keyboardType="numeric" value={draft.value} onChangeText={(v) => change('value', v)} theme={theme} />
         <ChoiceGroup label="Eligibility" values={OFFER_ELIGIBILITY_AUDIENCES} selected={draft.eligibilityAudience} labels={{ all_customers: 'All customers', new_subscriber: 'New subscriber' }} onSelect={(v) => change('eligibilityAudience', v)} />
-        <Field label="Starts at (ISO date-time with offset, e.g. 2026-08-01T00:00:00+05:30)" value={draft.startsAt} onChangeText={(v) => change('startsAt', v)} theme={theme} />
-        <Field label="Ends at (ISO date-time with offset)" value={draft.endsAt} onChangeText={(v) => change('endsAt', v)} theme={theme} />
+        <BusinessDateTimeField
+          label={`Starts at (${businessTimezone || 'business timezone'})`}
+          value={draft.startsAt}
+          timeZone={businessTimezone}
+          minimumDate={businessDateAt(new Date(), businessTimezone)}
+          onChange={(v) => change('startsAt', v)}
+        />
+        <BusinessDateTimeField
+          label={`Ends at (${businessTimezone || 'business timezone'})`}
+          value={draft.endsAt}
+          timeZone={businessTimezone}
+          minimumDate={businessDateTimeParts(draft.startsAt, businessTimezone)?.date}
+          onChange={(v) => change('endsAt', v)}
+        />
         <Field label="Per-customer usage limit" keyboardType="numeric" value={draft.perCustomerUsageLimit} onChangeText={(v) => change('perCustomerUsageLimit', v)} theme={theme} />
         <ActionButton title={busy ? 'Saving…' : editingOffer ? 'Save offer changes' : 'Create offer'} disabled={busy} onPress={() => void saveOffer()} />
       </View> : null}
@@ -145,7 +177,7 @@ export default function AdminOffersScreen() {
           <Text>Period: {new Date(offer.startsAt).toLocaleString()} – {new Date(offer.endsAt).toLocaleString()}</Text>
           <Text>Currently available: {offer.currentlyAvailable ? 'Yes' : 'No'}</Text>
           {report ? <Text>Usage: {report.redemptionCount} redemptions · Discounts {formatRupees(report.totalDiscountPaise)} · Recharge bonuses {formatRupees(report.totalRechargeBonusPaise)}</Text> : <Text style={{ color: theme.textSecondary }}>Usage report unavailable.</Text>}
-          <ActionButton title="Edit offer" onPress={() => openEditForm(offer)} />
+          <ActionButton title="Edit offer" onPress={() => openEditForm(offer)} disabled={!businessTimezone} />
         </View>;
       })}
     </AppScreen>
