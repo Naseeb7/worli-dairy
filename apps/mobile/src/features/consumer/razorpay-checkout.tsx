@@ -84,7 +84,8 @@ export function RazorpayCheckout({
         void Linking.openURL(upiUrl).catch(() => onFailure('Unable to open a UPI payment app.'));
         return;
       }
-      onFailure('Blocked an unexpected new window from Razorpay checkout.');
+      const { scheme, hostname } = getNavigationLogDetails(targetUrl);
+      console.warn('[Razorpay] blocked unexpected new-window navigation', { scheme, hostname });
       return;
     }
     webViewRef.current?.injectJavaScript(`window.location.assign(${JSON.stringify(targetUrl)}); true;`);
@@ -108,4 +109,14 @@ export function RazorpayCheckout({
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
+}
+
+function getNavigationLogDetails(rawUrl: string): { scheme: string; hostname: string | null } {
+  try {
+    const parsedUrl = new URL(rawUrl);
+    return { scheme: parsedUrl.protocol.slice(0, -1), hostname: parsedUrl.hostname || null };
+  } catch {
+    const scheme = /^([a-z][a-z\d+.-]*):/i.exec(rawUrl)?.[1]?.toLowerCase() ?? 'unknown';
+    return { scheme, hostname: null };
+  }
 }

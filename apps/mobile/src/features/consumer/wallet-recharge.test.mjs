@@ -96,6 +96,26 @@ test('native checkout accepts structurally valid Razorpay UPI handoffs only', ()
   ]) assert.equal(getRazorpayUpiHandoffUrl(url), null, url);
 });
 
+test('unexpected Razorpay new windows are diagnosed and blocked without false payment failure', async () => {
+  const source = await readFile(new URL('./razorpay-checkout.tsx', import.meta.url), 'utf8');
+  const handler = source.match(/function handleNewWindow\([\s\S]*?\n  }/);
+  assert.ok(handler, 'new-window handler should exist');
+  assert.match(handler[0], /isAllowedRazorpayNavigation\(targetUrl\)/);
+  assert.match(handler[0], /getRazorpayUpiHandoffUrl\(targetUrl\)/);
+  assert.match(handler[0], /console\.warn\([^\n]*\{ scheme, hostname \}\)/);
+  assert.equal((handler[0].match(/onFailure\(/g) ?? []).length, 1);
+  assert.doesNotMatch(handler[0], /Blocked an unexpected new window/);
+
+  const diagnostics = source.match(/function getNavigationLogDetails\([\s\S]*?\n}/);
+  assert.ok(diagnostics, 'diagnostic URL parser should exist');
+  assert.match(diagnostics[0], /parsedUrl\.protocol/);
+  assert.match(diagnostics[0], /parsedUrl\.hostname/);
+  assert.doesNotMatch(diagnostics[0], /search|hash|username|password|href/);
+
+  assert.match(source, /checkout\.on\('payment\.failed'/);
+  assert.match(handler[0], /Unable to open a UPI payment app/);
+});
+
 async function importTypeScriptSource(source) {
   const output = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
