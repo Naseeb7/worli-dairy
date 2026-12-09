@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 import { env } from "../config/env";
 import { connectDatabase } from "../config/database";
 import { addBusinessDays } from "../utils/business-time";
+import { getActiveBusinessSettings } from "../domains/settings/business-calendar.service";
 import { CustomerStreak } from "../domains/rewards/customer-streak.model";
 import { Offer } from "../domains/offers/offer.model";
 import { Order } from "../domains/orders/order.model";
@@ -31,8 +32,7 @@ function assertTargetDatabase(): void {
 }
 
 async function verifySubmissionData(): Promise<void> {
-  const today = (await import("../domains/settings/business-calendar.service")).getActiveBusinessSettings;
-  const business = await today();
+  const business = await getActiveBusinessSettings();
   const firstHistoryDate = addBusinessDays(business.lastBusinessDate, -7);
 
   const consumer = await User.findOne({
