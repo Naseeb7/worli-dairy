@@ -20,6 +20,7 @@ test('Admin operations APIs use verified endpoints, response envelopes and reque
   const payloads = [
     { routes: [{ id: 'route-1', name: 'North', riderId: 'rider-1', riderName: 'Rider', isActive: true, customers: [] }] },
     [{ _id: 'rider-1', name: 'Rider', phone: '1234567890', role: 'rider', isActive: true }],
+    { id: 'customer-1', name: 'Customer', role: 'consumer', riderId: 'rider-1' },
     { id: 'route-2', name: 'South', riderId: 'rider-1', isActive: true },
     { id: 'route-2', name: 'South Route', riderId: 'rider-1', isActive: true },
     { routeId: 'route-1', customerIds: ['customer-1'], updated: true },
@@ -51,6 +52,7 @@ test('Admin operations APIs use verified endpoints, response envelopes and reque
 
   assert.equal((await api.listAdminRoutes('token'))[0].id, 'route-1');
   assert.equal((await api.listAdminUsers('token'))[0].role, 'rider');
+  assert.equal((await api.assignAdminCustomerToRider('token', 'customer-1', { riderId: 'rider-1', reason: 'Direct assignment', confirmStartedRoute: false })).riderId, 'rider-1');
   assert.equal((await api.createAdminRoute('token', { name: 'South', riderId: 'rider-1' })).name, 'South');
   assert.equal((await api.updateAdminRoute('token', 'route-2', { name: 'South Route' })).name, 'South Route');
   assert.equal((await api.replaceAdminRouteStops('token', 'route-1', { customerIds: ['customer-1'], reason: 'Route assignment', confirmStartedRoute: false })).updated, true);
@@ -65,6 +67,7 @@ test('Admin operations APIs use verified endpoints, response envelopes and reque
 
   assert.deepEqual(calls.map(({ url }) => url), [
     'http://localhost:5000/api/v1/admin/routes', 'http://localhost:5000/api/v1/users',
+    'http://localhost:5000/api/v1/admin/users/customer-1/rider',
     'http://localhost:5000/api/v1/admin/routes', 'http://localhost:5000/api/v1/admin/routes/route-2',
     'http://localhost:5000/api/v1/admin/routes/route-1/stops', 'http://localhost:5000/api/v1/admin/offers',
     'http://localhost:5000/api/v1/admin/offers/offer-1/usage', 'http://localhost:5000/api/v1/admin/offers',
@@ -72,10 +75,11 @@ test('Admin operations APIs use verified endpoints, response envelopes and reque
     'http://localhost:5000/api/v1/admin/rewards/configuration', 'http://localhost:5000/api/v1/settings',
     'http://localhost:5000/api/v1/settings',
   ]);
-  assert.deepEqual(JSON.parse(calls[2].options.body), { name: 'South', riderId: 'rider-1' });
-  assert.deepEqual(JSON.parse(calls[4].options.body), { customerIds: ['customer-1'], reason: 'Route assignment', confirmStartedRoute: false });
-  assert.deepEqual(JSON.parse(calls[7].options.body), { name: 'Created', type: 'order_discount', status: 'draft', valueType: 'fixed_paise', value: 250, eligibilityAudience: 'all_customers', startsAt: offer.startsAt, endsAt: offer.endsAt, perCustomerUsageLimit: 3 });
-  assert.deepEqual(JSON.parse(calls[12].options.body), { subscriptionCutoff: '19:30', riderLockout: '07:00' });
+  assert.deepEqual(JSON.parse(calls[2].options.body), { riderId: 'rider-1', reason: 'Direct assignment', confirmStartedRoute: false });
+  assert.deepEqual(JSON.parse(calls[3].options.body), { name: 'South', riderId: 'rider-1' });
+  assert.deepEqual(JSON.parse(calls[5].options.body), { customerIds: ['customer-1'], reason: 'Route assignment', confirmStartedRoute: false });
+  assert.deepEqual(JSON.parse(calls[8].options.body), { name: 'Created', type: 'order_discount', status: 'draft', valueType: 'fixed_paise', value: 250, eligibilityAudience: 'all_customers', startsAt: offer.startsAt, endsAt: offer.endsAt, perCustomerUsageLimit: 3 });
+  assert.deepEqual(JSON.parse(calls[13].options.body), { subscriptionCutoff: '19:30', riderLockout: '07:00' });
   for (const call of calls) assert.equal(call.options.headers.get('Authorization'), 'Bearer token');
 });
 
@@ -93,6 +97,7 @@ test('new Admin screens expose loading, error, empty and success states and use 
   }
   assert.match(routes, /No routes/);
   assert.match(routes, /replaceAdminRouteStops/);
+  assert.match(routes, /assignAdminCustomerToRider/);
   assert.match(routes, /listAdminRoutes/);
   assert.match(offers, /No offers/);
   assert.match(offers, /getAdminOfferUsage/);

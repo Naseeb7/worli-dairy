@@ -41,6 +41,14 @@ export type AdminRoutePatch = {
   reason?: string;
   confirmStartedRoute?: boolean;
 };
+export type AdminCustomerRiderAssignment = {
+  id: string;
+  name: string;
+  role: 'consumer';
+  riderId?: string;
+  routeId?: string;
+  stopOrder?: number;
+};
 
 export type AdminOfferInput = Pick<AdminOfferContract,
   'name' | 'type' | 'status' | 'valueType' | 'value' | 'eligibilityAudience' | 'startsAt' | 'endsAt' | 'perCustomerUsageLimit'
@@ -88,6 +96,15 @@ export async function replaceAdminRouteStops(
   input: { customerIds: string[]; reason: string; confirmStartedRoute: boolean },
 ): Promise<RouteStopsUpdatedContract> {
   const response = await apiRequest<RouteStopsUpdatedContract>(`/admin/routes/${encodeURIComponent(routeId)}/stops`, { method: 'PUT', accessToken, body: input });
+  return response.data;
+}
+
+export async function assignAdminCustomerToRider(
+  accessToken: string,
+  customerId: string,
+  input: { riderId: string | null; reason: string; confirmStartedRoute: boolean },
+): Promise<AdminCustomerRiderAssignment> {
+  const response = await apiRequest<AdminCustomerRiderAssignment>(`/admin/users/${encodeURIComponent(customerId)}/rider`, { method: 'PATCH', accessToken, body: input });
   return response.data;
 }
 
