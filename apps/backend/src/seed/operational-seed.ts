@@ -77,9 +77,21 @@ async function ensureOpeningWallet(userId: mongoose.Types.ObjectId, openingAt: D
   }], { session });
 }
 
-async function seedRun(date: string, current: SeedSettings, now: Date): Promise<Record<string, any>> {
+async function seedRun(date: string, current: SeedSettings, now: Date, demoConsumerIds: mongoose.Types.ObjectId[]): Promise<Record<string, any>> {
   const existing = await OrderGenerationRun.findOne({ businessDate: date }).lean();
-  if (existing) return existing;
+  if (existing) {
+    if (existing.status === "completed") {
+      const completedItems = await OrderGenerationItem.countDocuments({ runId: existing._id, userId: { $in: demoConsumerIds }, status: "completed" });
+      if (completedItems < demoConsumerIds.length) {
+        await OrderGenerationRun.updateOne(
+          { _id: existing._id, status: "completed" },
+          { $set: { status: "running" }, $unset: { completedAt: 1 } },
+        );
+        return (await OrderGenerationRun.findById(existing._id).lean()) ?? existing;
+      }
+    }
+    return existing;
+  }
   const event = await BusinessCutoffEvent.findOne({ deliveryDate: date }).lean();
   let settings = current;
   if (event) {
@@ -145,11 +157,18 @@ async function processCustomerDate(
       const existingOrder = existingOrders.get(date);
       if (existingItem?.status === "completed" && (!existingOrder || existingItem.orderId)) return 0;
       if (existingOrder) {
-        await OrderGenerationItem.updateOne({ runId: run._id, userId: consumer._id }, { $setOnInsert: {
-          runId: run._id, userId: consumer._id, status: "completed", snapshotReady: true, orderId: existingOrder._id,
-          subscriptionResults: [], addOnResults: [], completedAt: existingOrder.createdAt,
-        } }, { upsert: true, session, setDefaultsOnInsert: true });
-        await OrderGenerationItem.updateOne({ runId: run._id, userId: consumer._id, status: "completed", orderId: { $exists: false } }, { $set: { orderId: existingOrder._id } }, { session });
+        if (!existingItem) {
+          await OrderGenerationItem.create([{
+            runId: run._id, userId: consumer._id, status: "completed", snapshotReady: true, orderId: existingOrder._id,
+            subscriptionResults: [], addOnResults: [], completedAt: existingOrder.createdAt,
+          }], { session });
+        } else if (existingItem.status !== "completed") {
+          await OrderGenerationItem.updateOne({ _id: existingItem._id, status: existingItem.status }, { $set: {
+            status: "completed", snapshotReady: true, orderId: existingOrder._id, completedAt: existingItem.completedAt ?? existingOrder.createdAt ?? new Date(),
+          } }, { session });
+        } else if (!existingItem.orderId) {
+          await OrderGenerationItem.updateOne({ _id: existingItem._id, status: "completed", orderId: { $exists: false } }, { $set: { orderId: existingOrder._id } }, { session });
+        }
         return 0;
       }
       if (existingItem?.status === "completed") return 0;
@@ -272,7 +291,7 @@ export async function seedOperationalData(now = new Date()): Promise<void> {
   const runsByDate = new Map<string, Record<string, any>>();
   for (let offset = -7; offset <= 0; offset += 1) {
     const date = addBusinessDays(today, offset);
-    runsByDate.set(date, await seedRun(date, currentSettings, now));
+    runsByDate.set(date, await seedRun(date, currentSettings, now, consumers.map((consumer) => consumer._id)));
   }
   for (const [consumerIndex, consumer] of consumers.entries()) {
     const session = await mongoose.startSession();
@@ -310,6 +329,12 @@ export async function seedOperationalData(now = new Date()): Promise<void> {
     } finally { await session.endSession(); }
   }
   for (const run of runsByDate.values()) {
+    const completedItems = await OrderGenerationItem.countDocuments({
+      runId: run._id, userId: { $in: consumers.map((consumer) => consumer._id) }, status: "completed",
+    });
+    if (completedItems < consumers.length) {
+      throw new Error(`Seed generation run ${run.businessDate} has incomplete demo customer work (${completedItems}/${consumers.length})`);
+    }
     await OrderGenerationRun.updateOne({ _id: run._id, status: "running" }, { $set: { status: "completed", completedAt: run.completedAt ?? now } });
   }
   if (!await RewardConfiguration.exists({ _id: "default" })) throw new Error("Default reward configuration is required for streak seeding");

@@ -133,6 +133,22 @@ integrationDescribe("development seed operational data integration", () => {
       runs: await OrderGenerationRun.countDocuments(), items: await OrderGenerationItem.countDocuments(),
     };
     const balancesBefore = await Wallet.find().sort({ userId: 1 }).select("userId balancePaise").lean();
+    const currentRun = await OrderGenerationRun.findOne({ businessDate: today }).lean();
+    expect(currentRun?.status).toBe("completed");
+    const preservedCompletedItems = await OrderGenerationItem.find({ runId: currentRun?._id, status: "completed", userId: { $nin: [consumers[0]._id, consumers[1]._id] } })
+      .select("userId orderId status completedAt").sort({ userId: 1 }).lean();
+    await OrderGenerationItem.deleteOne({ runId: currentRun?._id, userId: consumers[0]._id });
+    await OrderGenerationItem.updateOne({ runId: currentRun?._id, userId: consumers[1]._id }, { $set: { status: "pending" } });
+    expect(await OrderGenerationItem.countDocuments({ runId: currentRun?._id, userId: { $in: consumers.map((consumer) => consumer._id) }, status: "completed" }))
+      .toBeLessThan(consumers.length);
+
+    const failPendingItemRepair = jest.spyOn(OrderGenerationItem, "updateOne").mockRejectedValueOnce(new Error("forced generation item repair failure"));
+    await expect(seedCoreData()).rejects.toThrow("forced generation item repair failure");
+    failPendingItemRepair.mockRestore();
+    expect((await OrderGenerationRun.findById(currentRun?._id).lean())?.status).toBe("running");
+    expect(await OrderGenerationItem.countDocuments({ runId: currentRun?._id, userId: { $in: consumers.map((consumer) => consumer._id) }, status: "completed" }))
+      .toBeLessThan(consumers.length);
+
     await seedCoreData();
     const countsAfter = {
       users: await User.countDocuments(), products: await Product.countDocuments(), subscriptions: await Subscription.countDocuments(),
@@ -141,5 +157,16 @@ integrationDescribe("development seed operational data integration", () => {
     };
     expect(countsAfter).toEqual(countsBefore);
     expect(await Wallet.find().sort({ userId: 1 }).select("userId balancePaise").lean()).toEqual(balancesBefore);
+    const repairedRun = await OrderGenerationRun.findOne({ businessDate: today }).lean();
+    expect(repairedRun?.status).toBe("completed");
+    const repairedItems = await OrderGenerationItem.find({ runId: repairedRun?._id, userId: { $in: consumers.map((consumer) => consumer._id) } }).sort({ userId: 1 }).lean();
+    expect(repairedItems).toHaveLength(consumers.length);
+    expect(repairedItems.every((item) => item.status === "completed")).toBe(true);
+    expect(repairedItems.find((item) => String(item.userId) === String(consumers[0]._id))?.orderId)
+      .toEqual((await Order.findOne({ userId: consumers[0]._id, deliveryDate: today }).lean())?._id);
+    expect(repairedItems.find((item) => String(item.userId) === String(consumers[1]._id))?.status).toBe("completed");
+    const completedItemsAfter = await OrderGenerationItem.find({ runId: repairedRun?._id, status: "completed", userId: { $nin: [consumers[0]._id, consumers[1]._id] } })
+      .select("userId orderId status completedAt").sort({ userId: 1 }).lean();
+    expect(completedItemsAfter).toEqual(preservedCompletedItems);
   }, 300_000);
 });
