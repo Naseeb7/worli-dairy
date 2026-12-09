@@ -4,12 +4,14 @@ import { Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { ActionButton } from '@/components/ui/action-button';
 import { AppScreen } from '@/components/ui/app-screen';
+import { ConfirmationSheet } from '@/components/ui/confirmation-sheet';
+import { DateField } from '@/components/ui/date-field';
 import { StatePanel } from '@/components/ui/state-panel';
 import { Text } from '@/components/ui/text';
 import { Spacing } from '@/constants/theme';
 import { useSession } from '@/features/auth/session-context';
 import { isUnauthorizedError } from '@/features/auth/api';
-import { createSubscription, listProducts, type CreateSubscriptionInput } from '@/features/consumer/api';
+import { createSubscription, listProducts, listSubscriptions, type CreateSubscriptionInput } from '@/features/consumer/api';
 import type { Product, SubscriptionFrequency } from '@/features/consumer/types';
 import { isValidDate, WEEKDAY_LABELS } from '@/features/consumer/format';
 import { useTheme } from '@/hooks/use-theme';
@@ -27,6 +29,7 @@ export default function CreateSubscriptionScreen() {
   const params = useLocalSearchParams<{ productId?: string }>();
   const { accessToken, signOut } = useSession();
   const [products, setProducts] = useState<Product[]>([]);
+  const [activeProductIds, setActiveProductIds] = useState<Set<string>>(new Set());
   const [productId, setProductId] = useState(params.productId ?? '');
   const [quantity, setQuantity] = useState('1');
   const [frequency, setFrequency] = useState<SubscriptionFrequency>('daily');
@@ -43,9 +46,12 @@ export default function CreateSubscriptionScreen() {
     setLoadingProducts(true);
     setError('');
     try {
-      const items = await listProducts();
-      setProducts(items);
-      setProductId((current) => items.some((item) => item._id === current) ? current : items[0]?._id || '');
+      const [items, subscriptions] = await Promise.all([listProducts(), listSubscriptions(accessToken)]);
+      const activeIds = new Set(subscriptions.filter((item) => item.status === 'active').map((item) => item.productId));
+      const available = items.filter((item) => !activeIds.has(item._id));
+      setProducts(available);
+      setActiveProductIds(activeIds);
+      setProductId((current) => available.some((item) => item._id === current) ? current : available[0]?._id || '');
     } catch (cause) {
       if (isUnauthorizedError(cause)) signOut();
       setError(cause instanceof Error ? cause.message : 'Could not load products.');
@@ -116,7 +122,7 @@ export default function CreateSubscriptionScreen() {
   if (!accessToken) return <ConsumerSignInPrompt title="Create subscription" />;
   if (loadingProducts) return <AppScreen><StatePanel kind="loading" title="Loading products" message="Getting the available catalogue." /></AppScreen>;
   if (products.length === 0 && error) return <AppScreen><Text variant="title">Create subscription</Text><StatePanel kind="error" title="Products could not load" message={error} /><ActionButton disabled={saving} onPress={() => void loadProducts()} title="Try again" /></AppScreen>;
-  if (products.length === 0 && !error) return <AppScreen><Text variant="title">Create subscription</Text><StatePanel title="No products available" message="A subscription cannot be created until an active product is available." /></AppScreen>;
+  if (products.length === 0 && !error) return <AppScreen><Text variant="title">Create subscription</Text><StatePanel title="No products available" message={activeProductIds.size ? 'You already have an active subscription for every available product.' : 'A subscription cannot be created until an active product is available.'} /></AppScreen>;
 
   return (
     <AppScreen>
@@ -189,30 +195,21 @@ export default function CreateSubscriptionScreen() {
         </>
       ) : null}
 
-      <Text variant="heading">Start date (optional)</Text>
-      <TextInput
-        accessibilityLabel="Start date"
-        editable={!reviewing}
-        onChangeText={setStartDate}
-        placeholder="YYYY-MM-DD"
-        placeholderTextColor={theme.textSecondary}
-        style={[styles.input, { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border }]}
-        value={startDate}
-      />
+      <DateField label="Start date (optional)" value={startDate} onChange={setStartDate} optional />
       <Text style={{ color: theme.textSecondary }}>Leave blank to use the backend’s next eligible start date.</Text>
 
-      {error ? <StatePanel kind="error" title="Subscription not saved" message={error} /> : null}
-      {reviewing ? (
-        <View style={[styles.review, { backgroundColor: theme.backgroundElement, borderColor: theme.primary }]}>
-          <Text variant="heading">Review subscription</Text>
-          <Text>{selectedProduct?.name ?? 'Product'} · Quantity {quantity}</Text>
-          <Text>Frequency: {frequencies.find((item) => item.value === frequency)?.label}</Text>
-          {frequency === 'weekdays' ? <Text>Weekdays: {WEEKDAY_LABELS.filter(({ day }) => weekdays.includes(day)).map(({ label }) => label).join(', ')}</Text> : null}
-          <Text>Start date: {startDate || 'Selected by the backend'}</Text>
-          <ActionButton disabled={saving || products.length === 0} onPress={() => void confirmCreate()} title={saving ? 'Creating…' : 'Confirm subscription'} />
-          <ActionButton disabled={saving} onPress={() => setReviewing(false)} title="Edit details" />
-        </View>
-      ) : <ActionButton disabled={saving || products.length === 0} onPress={requestCreateReview} title="Review subscription" />}
+      {error && !reviewing ? <StatePanel kind="error" title="Subscription not saved" message={error} /> : null}
+      <ActionButton disabled={saving || products.length === 0} onPress={requestCreateReview} title="Review subscription" />
+      <ConfirmationSheet
+        visible={reviewing}
+        title="Confirm subscription"
+        summary={`${selectedProduct?.name ?? 'Product'} · Quantity ${quantity} · ${frequencies.find((item) => item.value === frequency)?.label ?? ''}${frequency === 'weekdays' ? ` · ${WEEKDAY_LABELS.filter(({ day }) => weekdays.includes(day)).map(({ label }) => label).join(', ')}` : ''} · Start date: ${startDate || 'selected by the backend'}`}
+        confirmLabel="Create subscription"
+        saving={saving}
+        error={error || undefined}
+        onConfirm={() => void confirmCreate()}
+        onCancel={() => setReviewing(false)}
+      />
     </AppScreen>
   );
 }
@@ -224,5 +221,4 @@ const styles = StyleSheet.create({
   input: { minHeight: 52, borderWidth: 1, borderRadius: 12, paddingHorizontal: Spacing.three },
   weekdays: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
   dayButton: { minWidth: 48, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderRadius: 12 },
-  review: { padding: Spacing.three, borderWidth: 1, borderRadius: 14, gap: Spacing.two },
 });

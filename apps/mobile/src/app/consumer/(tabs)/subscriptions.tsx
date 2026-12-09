@@ -1,6 +1,6 @@
 import { Link, useFocusEffect } from 'expo-router';
-import { useCallback, useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { useCallback, useRef, useState } from 'react';
+import { RefreshControl, StyleSheet, View } from 'react-native';
 
 import { ActionButton } from '@/components/ui/action-button';
 import { AppScreen } from '@/components/ui/app-screen';
@@ -22,10 +22,13 @@ export default function ConsumerSubscriptionsScreen() {
   const [products, setProducts] = useState<Product[]>([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const hasLoadedRef = useRef(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (refresh = false) => {
     if (!accessToken) return;
-    setLoading(true);
+    if (refresh) setRefreshing(true);
+    else setLoading(true);
     setError('');
     try {
       const [subscriptionList, productList] = await Promise.all([
@@ -38,26 +41,29 @@ export default function ConsumerSubscriptionsScreen() {
       if (isUnauthorizedError(cause)) signOut();
       setError(cause instanceof Error ? cause.message : 'Could not load subscriptions.');
     } finally {
-      setLoading(false);
+      hasLoadedRef.current = true;
+      if (refresh) setRefreshing(false);
+      else setLoading(false);
     }
   }, [accessToken, signOut]);
 
   useFocusEffect(useCallback(() => {
-    void load();
+    void load(hasLoadedRef.current);
   }, [load]));
 
   if (!accessToken) return <ConsumerSignInPrompt title="Subscriptions" />;
   if (loading) return <AppScreen><StatePanel kind="loading" title="Loading subscriptions" message="Getting your subscriptions." /></AppScreen>;
-  if (error) return <AppScreen><Text variant="title">Subscriptions</Text><StatePanel kind="error" title="Subscriptions could not load" message={error} /><ActionButton onPress={() => void load()} title="Try again" /></AppScreen>;
+  if (error && subscriptions.length === 0) return <AppScreen><Text variant="title">Subscriptions</Text><StatePanel kind="error" title="Subscriptions could not load" message={error} /><ActionButton onPress={() => void load()} title="Try again" /></AppScreen>;
 
   const productById = new Map(products.map((product) => [product._id, product]));
   return (
-    <AppScreen>
+    <AppScreen refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />}>
       <View style={styles.header}>
         <Text variant="title">Subscriptions</Text>
         <Text style={{ color: theme.textSecondary }}>All current and past plans</Text>
       </View>
       <Link href="/consumer/create-subscription" asChild><ActionButton title="Create subscription" /></Link>
+      {error ? <StatePanel kind="error" title="Refresh failed" message={error} /> : null}
       {subscriptions.length === 0 ? (
         <StatePanel title="No subscriptions yet" message="Browse the catalogue and create your first subscription." />
       ) : subscriptions.map((subscription) => {

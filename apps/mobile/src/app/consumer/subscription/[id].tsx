@@ -1,10 +1,12 @@
 import { Link, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { Pressable, RefreshControl, StyleSheet, TextInput, View } from 'react-native';
 
 import { ConsumerSignInPrompt } from '@/components/consumer-sign-in-prompt';
 import { ActionButton } from '@/components/ui/action-button';
 import { AppScreen } from '@/components/ui/app-screen';
+import { ConfirmationSheet } from '@/components/ui/confirmation-sheet';
+import { DateField } from '@/components/ui/date-field';
 import { StatePanel } from '@/components/ui/state-panel';
 import { Text } from '@/components/ui/text';
 import { Spacing } from '@/constants/theme';
@@ -15,6 +17,7 @@ import {
   getSubscription,
   listProducts,
   pauseSubscription,
+  previewSubscriptionCancellation,
   resumeSubscription,
   skipDelivery,
   updateSubscription,
@@ -30,7 +33,7 @@ type ConfirmedAction =
   | { kind: 'pause'; startDate: string; endDate: string }
   | { kind: 'resume'; date?: string }
   | { kind: 'skip'; date: string }
-  | { kind: 'cancel' };
+  | { kind: 'cancel'; effectiveDate: string };
 
 const frequencies: { value: SubscriptionFrequency; label: string }[] = [
   { value: 'daily', label: 'Daily' },
@@ -45,7 +48,6 @@ export default function SubscriptionDetailScreen() {
   const { accessToken, signOut } = useSession();
   const [subscription, setSubscription] = useState<Subscription | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
-  const [productId, setProductId] = useState('');
   const [quantity, setQuantity] = useState('');
   const [frequency, setFrequency] = useState<SubscriptionFrequency>('daily');
   const [weekdays, setWeekdays] = useState<number[]>([]);
@@ -56,12 +58,15 @@ export default function SubscriptionDetailScreen() {
   const [confirmation, setConfirmation] = useState<ConfirmedAction | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
+  const hasLoadedRef = useRef(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (refresh = false) => {
     if (!accessToken || !id) return;
-    setLoading(true);
+    if (refresh) setRefreshing(true);
+    else setLoading(true);
     setError('');
     try {
       const [detail, productList] = await Promise.all([
@@ -70,7 +75,6 @@ export default function SubscriptionDetailScreen() {
       ]);
       setSubscription(detail);
       setProducts(productList);
-      setProductId(detail.productId);
       setQuantity(String(detail.quantity));
       setFrequency(detail.frequency);
       setWeekdays(detail.weekdays ?? []);
@@ -78,15 +82,34 @@ export default function SubscriptionDetailScreen() {
       if (isUnauthorizedError(cause)) signOut();
       setError(cause instanceof Error ? cause.message : 'Could not load subscription details.');
     } finally {
-      setLoading(false);
+      hasLoadedRef.current = true;
+      if (refresh) setRefreshing(false);
+      else setLoading(false);
     }
   }, [accessToken, id, signOut]);
 
   useFocusEffect(useCallback(() => {
-    void load();
+    void load(hasLoadedRef.current);
   }, [load]));
 
   const productById = useMemo(() => new Map(products.map((product) => [product._id, product])), [products]);
+
+  async function requestCancel() {
+    if (!accessToken || !id || busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      const preview = await previewSubscriptionCancellation(accessToken, id);
+      setConfirmation({ kind: 'cancel', effectiveDate: preview.effectiveDate });
+    } catch (cause) {
+      if (isUnauthorizedError(cause)) signOut();
+      setError(cause instanceof Error ? cause.message : 'The cancellation date could not be loaded.');
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  }
 
   async function confirmAction() {
     if (!accessToken || !id || !confirmation || busyRef.current) return;
@@ -118,7 +141,7 @@ export default function SubscriptionDetailScreen() {
           break;
         case 'cancel':
           updated = await cancelSubscription(accessToken, id);
-          successMessage = 'Cancellation request saved. Check its effective date below.';
+          successMessage = `Cancellation request saved. Effective ${updated.pendingChanges.find(({ changes }) => changes.status === 'cancelled')?.effectiveDate ?? 'date returned by backend'}.`;
           break;
       }
       setSubscription(updated);
@@ -146,17 +169,12 @@ export default function SubscriptionDetailScreen() {
       setError('Quantity must be a whole number greater than zero.');
       return;
     }
-    if (!productId) {
-      setError('Choose a product.');
-      return;
-    }
     if (frequency === 'weekdays' && weekdays.length === 0) {
       setError('Choose at least one weekday.');
       return;
     }
 
     const input: UpdateSubscriptionInput = {};
-    if (productId !== subscription.productId) input.productId = productId;
     if (parsedQuantity !== subscription.quantity) input.quantity = parsedQuantity;
     if (frequency !== subscription.frequency) input.frequency = frequency;
     if (frequency === 'weekdays' && (
@@ -169,7 +187,6 @@ export default function SubscriptionDetailScreen() {
       return;
     }
     const changed = [
-      input.productId ? `product: ${productById.get(input.productId)?.name ?? 'selected product'}` : '',
       input.quantity ? `quantity: ${input.quantity}` : '',
       input.frequency ? `frequency: ${FREQUENCY_LABELS[input.frequency]}` : '',
       input.weekdays ? `weekdays: ${weekdayNames(input.weekdays)}` : '',
@@ -194,6 +211,10 @@ export default function SubscriptionDetailScreen() {
   function requestResume() {
     if (resumeDate && !isValidDate(resumeDate)) {
       setError('Enter a valid resume date as YYYY-MM-DD, or leave it blank.');
+      return;
+    }
+    if (resumeDate && !subscription?.pauseRanges.some(({ startDate, endDate }) => startDate <= resumeDate && resumeDate <= endDate)) {
+      setError('Choose a resume date within a scheduled pause range.');
       return;
     }
     setError('');
@@ -223,9 +244,10 @@ export default function SubscriptionDetailScreen() {
   const currentProduct = productById.get(subscription.productId);
   const isActive = subscription.status === 'active';
   const hasPendingCancellation = subscription.pendingChanges.some(({ changes }) => changes.status === 'cancelled');
+  const pendingGroups = groupPendingChanges(subscription.pendingChanges, productById);
 
   return (
-    <AppScreen>
+    <AppScreen refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />}>
       <View style={styles.header}>
         <Link href="/consumer/subscriptions" asChild><ActionButton title="Back to subscriptions" /></Link>
         <Text variant="title">Subscription details</Text>
@@ -246,12 +268,14 @@ export default function SubscriptionDetailScreen() {
       {subscription.pendingChanges.length > 0 ? (
         <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
           <Text variant="heading">Pending changes</Text>
-          {subscription.pendingChanges.map((pending, index) => (
-            <View key={`${pending.effectiveDate}-${index}`} style={styles.listItem}>
-              <Text>Effective date: {pending.effectiveDate}</Text>
-              <Text style={{ color: theme.textSecondary }}>{describeChanges(pending.changes, productById)}</Text>
-            </View>
-          ))}
+          <View style={styles.pendingContent}>
+            {pendingGroups.map((group) => (
+              <Text key={group.effectiveDate}>
+                <Text variant="heading" style={group.cancelled ? { color: theme.danger } : undefined}>{group.summary}</Text>
+                {'\n'}<Text style={{ color: theme.textSecondary }}>Effective {group.effectiveDate}</Text>
+              </Text>
+            ))}
+          </View>
         </View>
       ) : null}
 
@@ -275,19 +299,6 @@ export default function SubscriptionDetailScreen() {
         <>
           <Text variant="heading">Change subscription</Text>
           <Text style={{ color: theme.textSecondary }}>The backend applies its current cutoff and effective-date rules when you save.</Text>
-          <View style={styles.options}>
-            {products.map((product) => (
-              <Pressable
-                accessibilityRole="radio"
-                accessibilityState={{ selected: productId === product._id }}
-                key={product._id}
-                onPress={() => setProductId(product._id)}
-                style={[styles.option, { borderColor: productId === product._id ? theme.primary : theme.border, backgroundColor: theme.backgroundElement }]}
-              >
-                <Text>{product.name} ({product.quantity} {product.unit})</Text>
-              </Pressable>
-            ))}
-          </View>
           <TextInput
             accessibilityLabel="Subscription quantity"
             keyboardType="number-pad"
@@ -326,44 +337,50 @@ export default function SubscriptionDetailScreen() {
           <ActionButton title="Review changes" disabled={busy} onPress={requestUpdate} />
 
           <Text variant="heading">Pause</Text>
-          <TextInput accessibilityLabel="Pause start date" onChangeText={setPauseStart} placeholder="Start date YYYY-MM-DD" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border }]} value={pauseStart} />
-          <TextInput accessibilityLabel="Pause end date" onChangeText={setPauseEnd} placeholder="End date YYYY-MM-DD" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border }]} value={pauseEnd} />
+          <DateField label="Pause start date" value={pauseStart} onChange={setPauseStart} />
+          <DateField label="Pause end date" value={pauseEnd} onChange={setPauseEnd} minimumDate={pauseStart || undefined} />
           <ActionButton title="Review pause" disabled={busy} onPress={requestPause} />
 
           {subscription.pauseRanges.length > 0 ? (
             <>
               <Text variant="heading">Resume</Text>
               <Text style={{ color: theme.textSecondary }}>Use a date within a pause range, or leave blank to use the backend’s current eligible date.</Text>
-              <TextInput accessibilityLabel="Resume date" onChangeText={setResumeDate} placeholder="Resume date YYYY-MM-DD (optional)" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border }]} value={resumeDate} />
+              <DateField label="Resume date (optional)" value={resumeDate} onChange={setResumeDate} minimumDate={todayDate()} optional />
               <ActionButton title="Review resume" disabled={busy} onPress={requestResume} />
             </>
           ) : null}
 
           <Text variant="heading">Skip a delivery</Text>
-          <TextInput accessibilityLabel="Skip delivery date" onChangeText={setSkipDate} placeholder="Delivery date YYYY-MM-DD" placeholderTextColor={theme.textSecondary} style={[styles.input, { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border }]} value={skipDate} />
+          <DateField label="Skip delivery date" value={skipDate} onChange={setSkipDate} />
           <ActionButton title="Review skip" disabled={busy} onPress={requestSkip} />
 
-          {!hasPendingCancellation ? <ActionButton title="Cancel subscription" disabled={busy} onPress={() => { setError(''); setConfirmation({ kind: 'cancel' }); }} /> : null}
+          {!hasPendingCancellation ? <ActionButton title="Cancel subscription" disabled={busy} onPress={() => void requestCancel()} /> : null}
         </>
       ) : null}
 
-      {confirmation ? (
-        <View style={[styles.confirmation, { borderColor: theme.primary, backgroundColor: theme.backgroundElement }]}>
-          <Text variant="heading">Confirm this change</Text>
-          <Text style={{ color: theme.textSecondary }}>{confirmationSummary(confirmation)}</Text>
-          <ActionButton title={busy ? 'Saving…' : 'Confirm'} disabled={busy} onPress={() => void confirmAction()} />
-          <ActionButton title="Keep subscription unchanged" disabled={busy} onPress={() => setConfirmation(null)} />
-        </View>
-      ) : null}
-
-      {error ? <StatePanel kind="error" title="Change not saved" message={error} /> : null}
-      <ActionButton title="Refresh details" disabled={busy} onPress={() => void load()} />
+      {error && !confirmation ? <StatePanel kind="error" title="Change not saved" message={error} /> : null}
+      <ConfirmationSheet
+        visible={confirmation !== null}
+        title={confirmation?.kind === 'cancel' ? 'Confirm cancellation' : 'Confirm this change'}
+        summary={confirmationSummary(confirmation)}
+        confirmLabel={confirmation?.kind === 'cancel' ? 'Confirm cancellation' : 'Confirm'}
+        saving={busy}
+        error={confirmation ? error || undefined : undefined}
+        onConfirm={() => void confirmAction()}
+        onCancel={() => setConfirmation(null)}
+      />
+      <ActionButton title={refreshing ? 'Refreshing…' : 'Refresh details'} disabled={busy || refreshing} onPress={() => void load(true)} />
     </AppScreen>
   );
 }
 
 function weekdayNames(days: number[]): string {
   return days.map((day) => WEEKDAY_LABELS.find((item) => item.day === day)?.label ?? String(day)).join(', ');
+}
+
+function todayDate(): string {
+  const today = new Date();
+  return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
 }
 
 function describeChanges(
@@ -377,27 +394,43 @@ function describeChanges(
     changes.frequency ? `Frequency: ${FREQUENCY_LABELS[changes.frequency]}` : '',
     changes.weekdays?.length ? `Weekdays: ${weekdayNames(changes.weekdays)}` : '',
   ].filter(Boolean);
-  return values.join(' · ');
+  return values.join(' · ') || 'Subscription change';
 }
 
-function confirmationSummary(action: ConfirmedAction): string {
+function groupPendingChanges(pending: Subscription['pendingChanges'], productById: ReadonlyMap<string, Product>) {
+  const groups = new Map<string, { summaries: string[]; cancelled: boolean }>();
+  for (const item of pending) {
+    const group = groups.get(item.effectiveDate) ?? { summaries: [], cancelled: false };
+    const summary = describeChanges(item.changes, productById);
+    if (!group.summaries.includes(summary)) group.summaries.push(summary);
+    group.cancelled ||= item.changes.status === 'cancelled';
+    groups.set(item.effectiveDate, group);
+  }
+  return [...groups.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([effectiveDate, group]) => ({
+    effectiveDate,
+    summary: group.summaries.join(' · '),
+    cancelled: group.cancelled,
+  }));
+}
+
+function confirmationSummary(action: ConfirmedAction | null): string {
+  if (!action) return '';
   switch (action.kind) {
     case 'update': return `Save ${action.summary}? The backend will determine its effective date.`;
     case 'pause': return `Pause deliveries from ${action.startDate} through ${action.endDate}?`;
     case 'resume': return action.date ? `Resume the paused subscription on ${action.date}?` : 'Resume using the backend’s current eligible date?';
     case 'skip': return `Skip the delivery scheduled for ${action.date}?`;
-    case 'cancel': return 'Request cancellation of this subscription? The backend will return its effective date.';
+    case 'cancel': return `Your subscription will be cancelled effective ${action.effectiveDate}.`;
   }
 }
 
 const styles = StyleSheet.create({
   header: { gap: Spacing.two, paddingTop: Spacing.two },
   card: { padding: Spacing.three, borderWidth: 1, borderRadius: 14, gap: Spacing.two },
-  listItem: { gap: Spacing.one, paddingVertical: Spacing.one },
+  pendingContent: { gap: Spacing.two },
   options: { gap: Spacing.two },
   option: { minHeight: 46, justifyContent: 'center', paddingHorizontal: Spacing.three, borderWidth: 1, borderRadius: 12 },
   input: { minHeight: 50, borderWidth: 1, borderRadius: 12, paddingHorizontal: Spacing.three },
   weekdays: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
   dayButton: { minWidth: 48, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderRadius: 12 },
-  confirmation: { padding: Spacing.three, borderWidth: 1, borderRadius: 14, gap: Spacing.two },
 });

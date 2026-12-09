@@ -19,7 +19,7 @@ export type CreateSubscriptionInput = {
   startDate?: string;
 };
 
-export type UpdateSubscriptionInput = Partial<Pick<CreateSubscriptionInput, 'productId' | 'quantity' | 'frequency' | 'weekdays'>>;
+export type UpdateSubscriptionInput = Partial<Pick<CreateSubscriptionInput, 'quantity' | 'frequency' | 'weekdays'>>;
 
 export async function listProducts(): Promise<Product[]> {
   const response = await apiRequest<Product[]>('/products');
@@ -136,6 +136,11 @@ export async function cancelSubscription(accessToken: string, id: string): Promi
   const response = await apiRequest<Subscription>(`/subscriptions/${encodeURIComponent(id)}/cancel`, {
     method: 'POST', accessToken,
   });
+  return response.data;
+}
+
+export async function previewSubscriptionCancellation(accessToken: string, id: string): Promise<{ effectiveDate: string }> {
+  const response = await apiRequest<{ effectiveDate: string }>(`/subscriptions/${encodeURIComponent(id)}/cancellation-preview`, { accessToken });
   return response.data;
 }
 
