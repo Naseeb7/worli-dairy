@@ -158,3 +158,29 @@ test('consumer screens expose retry, explicit calendar range and server-confirme
   assert.match(instructions, /isUnauthorizedError\(cause\)/);
   assert.match(instructions, /Instructions could not load/);
 });
+
+test('catalogue actions target Stack screens and retain the selected product ID', async () => {
+  const layout = await readFile(new URL('../../app/consumer/_layout.tsx', import.meta.url), 'utf8');
+  const tabs = await readFile(new URL('../../app/consumer/(tabs)/_layout.tsx', import.meta.url), 'utf8');
+  const catalogue = await readFile(new URL('../../app/consumer/(tabs)/catalog.tsx', import.meta.url), 'utf8');
+  const createSubscription = await readFile(new URL('../../app/consumer/create-subscription.tsx', import.meta.url), 'utf8');
+  const addOn = await readFile(new URL('../../app/consumer/add-on.tsx', import.meta.url), 'utf8');
+
+  assert.match(layout, /<Stack\.Screen name="\(tabs\)"/);
+  assert.doesNotMatch(tabs, /href:\s*null/);
+  assert.match(catalogue, /pathname: '\/consumer\/create-subscription', params: \{ productId: product\._id \}/);
+  assert.match(catalogue, /pathname: '\/consumer\/add-on', params: \{ productId: product\._id \}/);
+  assert.match(createSubscription, /useLocalSearchParams/);
+  assert.match(createSubscription, /params\.productId/);
+  assert.match(addOn, /useLocalSearchParams/);
+  assert.match(addOn, /initialProductId=\{params\.productId\}/);
+});
+
+test('consumer catalogue supports pull-to-refresh with loading and error feedback', async () => {
+  const catalogue = await readFile(new URL('../../app/consumer/(tabs)/catalog.tsx', import.meta.url), 'utf8');
+  assert.match(catalogue, /RefreshControl refreshing=\{refreshing\} onRefresh=\{\(\) => void load\(true\)\}/);
+  assert.match(catalogue, /setProducts\(await listProducts\(\)\)/);
+  assert.match(catalogue, /Loading catalogue/);
+  assert.match(catalogue, /Catalogue could not load/);
+  assert.match(catalogue, /No products available/);
+});

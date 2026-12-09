@@ -35,7 +35,7 @@ test('a disposed consumer session cannot update a later consumer session view', 
 });
 
 test('wallet UI remounts all state for a new user and guards stale async session work', async () => {
-  const source = await readFile(new URL('../../app/consumer/wallet.tsx', import.meta.url), 'utf8');
+  const source = await readFile(new URL('../../app/consumer/(tabs)/wallet.tsx', import.meta.url), 'utf8');
   assert.match(source, /key=\{`\$\{user\.id\}:\$\{accessToken\}`\}/);
   assert.match(source, /sessionGuard\.dispose\(\)/);
   assert.match(source, /if \(!isCurrentSession\(\)\) return;/);

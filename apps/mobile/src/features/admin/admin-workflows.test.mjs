@@ -103,6 +103,18 @@ test('FA-3 Admin screens expose backend-driven loading, empty, error and incompl
   assert.match(catalog, /The backend product list includes active products only/);
 });
 
+test('Admin product catalogue is a Stack screen outside the visible tab navigator', async () => {
+  const layout = await readFile(new URL('../../app/admin/_layout.tsx', import.meta.url), 'utf8');
+  const tabs = await readFile(new URL('../../app/admin/(tabs)/_layout.tsx', import.meta.url), 'utf8');
+  const home = await readFile(new URL('../../app/admin/(tabs)/index.tsx', import.meta.url), 'utf8');
+  const catalogue = await readFile(new URL('../../app/admin/catalog.tsx', import.meta.url), 'utf8');
+  assert.match(layout, /<Stack\.Screen name="\(tabs\)"/);
+  assert.doesNotMatch(tabs, /href:\s*null/);
+  assert.match(tabs, /Tabs\.Screen name="index"/);
+  assert.match(home, /router\.push\('\/admin\/catalog'\)/);
+  assert.match(catalogue, /Product catalogue/);
+});
+
 test('rider creation surfaces the backend duplicate-phone conflict', async (t) => {
   const originalBaseUrl = process.env.EXPO_PUBLIC_API_BASE_URL;
   const originalFetch = globalThis.fetch;

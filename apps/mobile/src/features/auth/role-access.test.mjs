@@ -61,7 +61,7 @@ test('workspace guards use only the global sign-in route and layouts contain no 
 
 test('sign-out clears session and replaces the route with the welcome screen', async () => {
   const session = await readFile(new URL('./session-context.tsx', import.meta.url), 'utf8');
-  const account = await readFile(new URL('../../app/consumer/account.tsx', import.meta.url), 'utf8');
+  const account = await readFile(new URL('../../app/consumer/(tabs)/account.tsx', import.meta.url), 'utf8');
   const sharedAccount = await readFile(new URL('./role-account-screen.tsx', import.meta.url), 'utf8');
   assert.match(session, /signOut\(\)\s*\{\s*setAccessToken\(null\);\s*setUser\(null\);/);
   assert.match(account, /signOut\(\);\s*router\.replace\('\/'\)/);
@@ -70,7 +70,7 @@ test('sign-out clears session and replaces the route with the welcome screen', a
 
 test('welcome screen offers one global sign-in action and Consumer Home has no sign-in fallback', async () => {
   const welcome = await readFile(new URL('../../app/index.tsx', import.meta.url), 'utf8');
-  const consumerHome = await readFile(new URL('../../app/consumer/index.tsx', import.meta.url), 'utf8');
+  const consumerHome = await readFile(new URL('../../app/consumer/(tabs)/index.tsx', import.meta.url), 'utf8');
   assert.match(welcome, /href="\/sign-in" replace/);
   assert.match(welcome, /title="Sign in"/);
   assert.doesNotMatch(welcome, /Choose your workspace|USER_ROLES/);

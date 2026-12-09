@@ -53,7 +53,7 @@ test('consumer API requests eligible order and amount-specific recharge previews
 
 test('offers and rewards screen renders API-backed populated, empty, loading and error states', async () => {
   const screen = await readFile(new URL('../../app/consumer/offers-rewards.tsx', import.meta.url), 'utf8');
-  const wallet = await readFile(new URL('../../app/consumer/wallet.tsx', import.meta.url), 'utf8');
+  const wallet = await readFile(new URL('../../app/consumer/(tabs)/wallet.tsx', import.meta.url), 'utf8');
   assert.match(screen, /Loading offers and rewards/);
   assert.match(screen, /Offers and rewards could not load/);
   assert.match(screen, /No eligible order offers/);
@@ -70,7 +70,7 @@ test('offers and rewards screen renders API-backed populated, empty, loading and
 });
 
 test('consumer home preserves core data when rewards fail and renders successful streak values', async () => {
-  const home = await readFile(new URL('../../app/consumer/index.tsx', import.meta.url), 'utf8');
+  const home = await readFile(new URL('../../app/consumer/(tabs)/index.tsx', import.meta.url), 'utf8');
   assert.match(home, /getConsumerRewardSummary\(accessToken\)/);
   assert.match(home, /Promise\.allSettled\(/);
   assert.match(home, /walletResult\.status === 'rejected'/);
