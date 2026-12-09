@@ -111,7 +111,7 @@ async function deliveryWindowForOrder(order: any) {
   const run = await OrderGenerationRun.findById(order.generationRunId).select("settingsSnapshot").lean();
   const settings = run?.settingsSnapshot ?? DEFAULT_APP_SETTINGS;
   return {
-    opensAt: instantAtBusinessTime(order.deliveryDate, "05:00", settings.timezone),
+    opensAt: instantAtBusinessTime(order.deliveryDate, "04:00", settings.timezone),
     closesAt: instantAtBusinessTime(order.deliveryDate, "07:00", settings.timezone),
   };
 }
@@ -127,7 +127,7 @@ export async function getTodayRiderDeliveryWindow(riderId: string, now = new Dat
     ? await OrderGenerationRun.findById(assignedOrder.generationRunId).select("settingsSnapshot").lean()
     : null;
   const timezone = run?.settingsSnapshot?.timezone ?? settings.timezone;
-  const opensAt = instantAtBusinessTime(settings.lastBusinessDate, "05:00", timezone);
+  const opensAt = instantAtBusinessTime(settings.lastBusinessDate, "04:00", timezone);
   const closesAt = instantAtBusinessTime(settings.lastBusinessDate, "07:00", timezone);
   const state = now.getTime() < opensAt.getTime()
     ? "not_open"
@@ -231,7 +231,7 @@ export async function submitRiderDeliveryAction(
 
       const { opensAt, closesAt: lockoutAt } = await deliveryWindowForOrder(order);
       if (receivedAt.getTime() < opensAt.getTime()) {
-        throw conflict("Delivery actions are accepted from 05:00 in the business timezone");
+        throw conflict("Delivery actions are accepted from 04:00 in the business timezone");
       }
       const onTime = receivedAt.getTime() < lockoutAt.getTime();
       if (onTime && order.deliveryStatus !== "open") {
