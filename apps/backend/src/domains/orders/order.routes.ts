@@ -9,6 +9,7 @@ import { sendSuccess } from "../../utils/api-response";
 import { MAX_AUDIT_REASON_LENGTH } from "../../utils/validation-limits";
 import { backfillMissedOrderGeneration, generateOrders, retryFailedOrderGeneration } from "./order-generation.service";
 import { cancelScheduledOrder, getOrderGenerationRun, listOrdersForDate } from "./order-operations.service";
+import { getTomorrowDemand } from "./order-demand.service";
 
 const schedulerRouter = Router();
 const adminRouter = Router();
@@ -42,6 +43,7 @@ schedulerRouter.post("/order-generation", authenticateOrderGenerationTrigger, as
 });
 
 adminRouter.use(authenticate, authorizeRole("admin"));
+adminRouter.get("/demand/tomorrow", async (_req, res) => sendSuccess(res, await getTomorrowDemand()));
 adminRouter.post("/order-generation/backfill", validateRequest(backfillBody), async (req, res) => {
   const { body } = getValidated<z.infer<typeof backfillBody>>(req);
   sendSuccess(res, publicGenerationResult(await backfillMissedOrderGeneration(body.deliveryDate)));
