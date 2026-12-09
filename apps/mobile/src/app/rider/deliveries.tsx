@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Alert, Linking, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 
 import type { DeliveryStopContract, RiderDeliveryActionRequestContract, RiderNotDeliveredReason } from '@worli-dairy/shared';
@@ -13,6 +13,7 @@ import { useSession } from '@/features/auth/session-context';
 import { getRiderActionQueue } from '@/features/rider/storage';
 import { listTodayDeliveries, submitDeliveryAction } from '@/features/rider/api';
 import { captureDeliveryEvidence } from '@/features/rider/location';
+import { getStopMapsUrl } from '@/features/rider/navigation';
 import { synchronizeRiderActions } from '@/features/rider/queue-sync';
 import type { RiderActionQueueEntry } from '@/features/rider/action-queue';
 import { useTheme } from '@/hooks/use-theme';
@@ -27,6 +28,7 @@ export default function RiderDeliveries() {
   const [error, setError] = useState<string | null>(null);
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [navigationError, setNavigationError] = useState<{ orderId: string; message: string } | null>(null);
 
   const loadQueue = useCallback(async () => {
     if (!user) return;
@@ -124,6 +126,20 @@ export default function RiderDeliveries() {
     ]);
   }
 
+  async function openStopInMaps(stop: DeliveryStopContract) {
+    const url = getStopMapsUrl(stop.customer.address);
+    if (!url) {
+      setNavigationError({ orderId: stop.orderId, message: 'No usable delivery address was provided for this stop.' });
+      return;
+    }
+    try {
+      await Linking.openURL(url);
+      setNavigationError(null);
+    } catch {
+      setNavigationError({ orderId: stop.orderId, message: 'Could not open a maps application for this address.' });
+    }
+  }
+
   return (
     <AppScreen scroll={false}>
       <Text variant="title">Today’s deliveries</Text>
@@ -151,12 +167,15 @@ export default function RiderDeliveries() {
           const queued = queuedByOrder.get(stop.orderId);
           const isBusy = busyOrderId === stop.orderId;
           const canAct = !queued && (stop.deliveryStatus === 'open' || (stop.deliveryStatus === 'not_delivered' && stop.notDeliveredReason === 'missed delivery window'));
+          const mapsUrl = getStopMapsUrl(stop.customer.address);
           return <View key={stop.orderId} style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
             <View style={styles.titleRow}>
               <View style={styles.grow}><Text variant="heading">{stop.customer.name}</Text><Text variant="caption" style={{ color: theme.textSecondary }}>Stop {stop.routeStopOrder ?? '—'} · {stop.routeName ?? 'Assigned route'}</Text></View>
               <Text style={{ color: statusColor(stop.deliveryStatus, theme) }}>{statusLabel(stop.deliveryStatus)}</Text>
             </View>
             {stop.customer.address ? <Text>{stop.customer.address}</Text> : null}
+            {mapsUrl ? <ActionButton title="Open in Maps" onPress={() => void openStopInMaps(stop)} /> : <Text style={{ color: theme.textSecondary }}>No delivery address provided; navigation is unavailable.</Text>}
+            {navigationError?.orderId === stop.orderId ? <Text accessibilityRole="alert" style={{ color: theme.danger }}>{navigationError.message}</Text> : null}
             <Text>Phone: {stop.customer.phone}</Text>
             {stop.customer.deliveryInstructions ? <Text>Instructions: {stop.customer.deliveryInstructions}</Text> : null}
             <View style={styles.items}>

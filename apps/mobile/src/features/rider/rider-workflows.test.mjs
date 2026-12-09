@@ -400,6 +400,23 @@ test('location evidence helper formats device time and rejects invalid coordinat
   }, 4), /GPS unavailable/);
 });
 
+test('Maps navigation uses only a supplied non-empty stop address and safely encodes it', async () => {
+  const source = await readFile(new URL('./navigation.ts', import.meta.url), 'utf8');
+  const { getStopMapsUrl } = await importTypeScriptSource(source);
+  assert.equal(getStopMapsUrl(undefined), null);
+  assert.equal(getStopMapsUrl('   '), null);
+  assert.equal(getStopMapsUrl('12 Dairy Lane, Mumbai & suburbs'), 'https://www.google.com/maps/search/?api=1&query=12%20Dairy%20Lane%2C%20Mumbai%20%26%20suburbs');
+  assert.equal(getStopMapsUrl('https://example.invalid/path'), 'https://www.google.com/maps/search/?api=1&query=https%3A%2F%2Fexample.invalid%2Fpath');
+});
+
+test('Rider stop details open Maps with the backend address and report navigation unavailability', async () => {
+  const source = await readFile(new URL('../../app/rider/deliveries.tsx', import.meta.url), 'utf8');
+  assert.match(source, /getStopMapsUrl\(stop\.customer\.address\)/);
+  assert.match(source, /Linking\.openURL\(url\)/);
+  assert.match(source, /No delivery address provided; navigation is unavailable/);
+  assert.match(source, /Could not open a maps application for this address/);
+});
+
 test('Rider API calls use only the assigned delivery endpoints and preserve request payload', async (t) => {
   const originalBaseUrl = process.env.EXPO_PUBLIC_API_BASE_URL;
   process.env.EXPO_PUBLIC_API_BASE_URL = 'http://localhost:5000';
