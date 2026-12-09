@@ -35,6 +35,7 @@ import { clearRechargeAttempt, getRechargeAttempt, saveRechargeAttempt } from '@
 import type { Recharge, RechargeCreation, Wallet, WalletTransaction } from '@/features/consumer/types';
 import type { ConsumerOfferContract } from '@worli-dairy/shared';
 import { useTheme } from '@/hooks/use-theme';
+import { useNotification } from '@/components/ui/notification-popup';
 
 type CreateAttempt = { amountPaise: number; idempotencyKey: string; rechargeId?: string };
 type CheckoutAttempt = { recharge: RechargeCreation; result?: RazorpayCheckoutResult };
@@ -62,6 +63,7 @@ function ConsumerWalletSession({
   signOut: () => void;
 }) {
   const theme = useTheme();
+  const { showNotification } = useNotification();
   const sessionKey = `${user.id}:${accessToken}`;
   const sessionGuardRef = useRef<ReturnType<typeof createRechargeSessionGuard> | null>(null);
   const [wallet, setWallet] = useState<Wallet | null>(null);
@@ -76,7 +78,6 @@ function ConsumerWalletSession({
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
   const [rechargeOffers, setRechargeOffers] = useState<ConsumerOfferContract[] | null>(null);
   const [offersAmountPaise, setOffersAmountPaise] = useState<number | null>(null);
   const [offersLoading, setOffersLoading] = useState(false);
@@ -152,7 +153,6 @@ function ConsumerWalletSession({
     if (!isCurrentSession() || busy) return;
     setBusy(true);
     setError('');
-    setMessage('');
     setCreateAttempt(attempt);
     try {
       if (!user) return;
@@ -169,18 +169,18 @@ function ConsumerWalletSession({
         setCreateAttempt(null);
         setCheckoutAttempt(checkout);
         setCheckoutVisible(true);
-        setMessage('Payment order created. Wallet credit will appear only after the backend confirms settlement.');
+        showNotification({ kind: 'info', title: 'Recharge status', message: 'Payment order created. Wallet credit will appear only after the backend confirms settlement.' });
       } else if (recharge.status === 'settled' || recharge.status === 'abandoned') {
         await clearRechargeAttempt(user.id);
         setCreateAttempt(null);
         setPendingRechargeId('');
-        setMessage(recharge.status === 'settled' ? 'Recharge is settled.' : 'This recharge was abandoned and no credit was applied.');
+        showNotification({ kind: recharge.status === 'settled' ? 'success' : 'warning', title: 'Recharge status', message: recharge.status === 'settled' ? 'Recharge is settled.' : 'This recharge was abandoned and no credit was applied.' });
       } else {
         const retry = { ...attempt, rechargeId: recharge.id };
         setCreateAttempt(retry);
         await saveRechargeAttempt(user.id, { kind: 'create', ...retry });
         setPendingRechargeId(recharge.id);
-        setMessage('Recharge is pending backend processing or order reconciliation. Retrying will use the original idempotency key.');
+        showNotification({ kind: 'info', title: 'Recharge status', message: 'Recharge is pending backend processing or order reconciliation. Retrying will use the original idempotency key.' });
       }
       await load();
     } catch (cause) {
@@ -242,7 +242,7 @@ function ConsumerWalletSession({
     setBusy(true);
     setCheckoutAttempt({ ...checkoutAttempt, result });
     setError('');
-    setMessage('Checking payment with the backend. Checkout success is not payment confirmation.');
+    showNotification({ kind: 'info', title: 'Recharge status', message: 'Checking payment with the backend. Checkout success is not payment confirmation.' });
     try {
       await saveRechargeAttempt(user.id, { kind: 'checkout', recharge: checkoutAttempt.recharge, result });
       if (!isCurrentSession()) return;
@@ -254,19 +254,19 @@ function ConsumerWalletSession({
       setRecharges((current) => [recharge, ...current.filter(({ id }) => id !== recharge.id)]);
       const verificationState = classifyRechargeVerification(outcome, recharge);
       if (verificationState === 'settled') {
-        setMessage(`Recharge settled: ${formatRupees(recharge.principalAmountPaise ?? recharge.amountPaise)} principal${recharge.bonusAmountPaise ? ` and ${formatRupees(recharge.bonusAmountPaise)} bonus` : ''}.`);
+        showNotification({ kind: 'success', title: 'Recharge status', message: `Recharge settled: ${formatRupees(recharge.principalAmountPaise ?? recharge.amountPaise)} principal${recharge.bonusAmountPaise ? ` and ${formatRupees(recharge.bonusAmountPaise)} bonus` : ''}.` });
         setCheckoutAttempt(null);
         if (user) await clearRechargeAttempt(user.id);
         await load();
       } else if (verificationState === 'reconciliation_required') {
-        setMessage('The backend requires payment reconciliation. No wallet credit is assumed; recharge status will update after review.');
+        showNotification({ kind: 'warning', title: 'Recharge status', message: 'The backend requires payment reconciliation. No wallet credit is assumed; recharge status will update after review.' });
         setCheckoutAttempt(null);
         setPendingRechargeId(recharge.id);
         setReconciliationRequired(true);
         if (user) await saveRechargeAttempt(user.id, { kind: 'pending', rechargeId: recharge.id, reconciliationRequired: true });
         await load();
       } else {
-        setMessage('The backend has not confirmed settlement. The recharge remains pending; refresh status before taking further action.');
+        showNotification({ kind: 'warning', title: 'Recharge status', message: 'The backend has not confirmed settlement. The recharge remains pending; refresh status before taking further action.' });
         setCheckoutAttempt(null);
         setPendingRechargeId(recharge.id);
         setReconciliationRequired(false);
@@ -295,7 +295,7 @@ function ConsumerWalletSession({
       if (!isCurrentSession()) return;
       setRecharges((current) => [recharge, ...current.filter(({ id }) => id !== recharge.id)]);
       await load();
-      if (isRechargeSettled(recharge)) setMessage('Recharge settlement is confirmed by the backend.');
+      if (isRechargeSettled(recharge)) showNotification({ kind: 'success', title: 'Recharge status', message: 'Recharge settlement is confirmed by the backend.' });
       if (recharge.status === 'settled' || recharge.status === 'abandoned') {
         setPendingRechargeId('');
         setReconciliationRequired(false);
@@ -330,7 +330,7 @@ function ConsumerWalletSession({
             onDismiss={() => {
               if (!isCurrentSession()) return;
               setCheckoutVisible(false);
-              setMessage('Checkout was closed. The recharge remains pending until backend confirmation; you can resume the same payment order.');
+              showNotification({ kind: 'warning', title: 'Recharge status', message: 'Checkout was closed. The recharge remains pending until backend confirmation; you can resume the same payment order.' });
             }}
             onFailure={(description) => {
               if (!isCurrentSession()) return;
@@ -401,7 +401,6 @@ function ConsumerWalletSession({
         )}
       </View>
 
-      {message ? <StatePanel title="Recharge status" message={message} /> : null}
       {reconciliationRequired ? <StatePanel title="Reconciliation required" message="The payment needs backend review. This app will not issue wallet credit or start another recharge while it remains unresolved." /> : null}
       {error ? <StatePanel kind="error" title="Wallet update needs attention" message={error} /> : null}
       {pendingRechargeId && !recharges.some(({ id }) => id === pendingRechargeId) ? (

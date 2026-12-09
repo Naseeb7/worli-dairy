@@ -11,6 +11,7 @@ import { isUnauthorizedError } from '@/features/auth/api';
 import { useSession } from '@/features/auth/session-context';
 import { getConsumerDeliveryInstructions, updateConsumerDeliveryInstructions } from '@/features/consumer/api';
 import { useTheme } from '@/hooks/use-theme';
+import { useNotification } from '@/components/ui/notification-popup';
 
 export default function ConsumerDeliveryInstructionsScreen() {
   const { accessToken, user } = useSession();
@@ -20,6 +21,7 @@ export default function ConsumerDeliveryInstructionsScreen() {
 
 function ConsumerDeliveryInstructionsSession({ accessToken }: { accessToken: string }) {
   const theme = useTheme();
+  const { showNotification } = useNotification();
   const { signOut } = useSession();
   const [draft, setDraft] = useState('');
   const [savedValue, setSavedValue] = useState<string | null | undefined>();
@@ -28,7 +30,6 @@ function ConsumerDeliveryInstructionsSession({ accessToken }: { accessToken: str
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
   const [loadVersion, setLoadVersion] = useState(0);
 
   useEffect(() => {
@@ -67,14 +68,13 @@ function ConsumerDeliveryInstructionsSession({ accessToken }: { accessToken: str
     busyRef.current = true;
     setBusy(true);
     setError('');
-    setNotice('');
     try {
       const result = await updateConsumerDeliveryInstructions(accessToken, value);
       const confirmed = result.deliveryInstructions ?? null;
       setAddress(result.address);
       setSavedValue(confirmed);
       setDraft(confirmed ?? '');
-      setNotice(confirmed === null ? 'Delivery instructions cleared.' : 'Delivery instructions saved.');
+      showNotification({ kind: 'success', title: 'Updated', message: confirmed === null ? 'Delivery instructions cleared.' : 'Delivery instructions saved.' });
     } catch (cause) {
       if (isUnauthorizedError(cause)) signOut();
       setError(cause instanceof Error ? cause.message : 'Could not update delivery instructions.');
@@ -108,7 +108,6 @@ function ConsumerDeliveryInstructionsSession({ accessToken }: { accessToken: str
       />
       <Text style={{ color: theme.textSecondary }}>{draft.length}/1000 characters</Text>
       {error ? <StatePanel kind="error" title="Update failed" message={error} /> : null}
-      {notice ? <StatePanel kind="success" title="Updated" message={notice} /> : null}
       <ActionButton title={busy ? 'Saving…' : 'Save instructions'} disabled={busy || draft.trim().length === 0} onPress={() => void save(draft.trim())} />
       <ActionButton title={busy ? 'Updating…' : 'Clear saved instructions'} disabled={busy} onPress={() => void save(null)} />
     </AppScreen>

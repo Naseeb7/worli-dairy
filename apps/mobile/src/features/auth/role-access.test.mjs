@@ -41,7 +41,7 @@ test('authentication uses the verified token to fetch and validate the backend u
   assert.match(session, /getCurrentUser\(token\)/);
   assert.match(session, /isSupportedUserRole\(currentUser\.role\)/);
   assert.match(session, /return currentUser\.role/);
-  assert.match(otpScreen, /await signIn\(phone\.trim\(\), otp\.trim\(\)\)/);
+  assert.match(otpScreen, /await signIn\(phone, otp\.trim\(\)\)/);
   assert.match(signIn, /getWorkspacePath\(user\?\.role\)/);
   assert.match(signIn, /router\.replace\(workspacePath\)/);
   assert.doesNotMatch(otpScreen, /expectedRole|roleLabels/);

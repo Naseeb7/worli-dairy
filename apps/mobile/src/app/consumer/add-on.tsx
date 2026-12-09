@@ -19,6 +19,7 @@ import { getConsumerAddOnState, saveConsumerAddOnState } from '@/features/consum
 import type { AddOnAttempt } from '@/features/consumer/add-on-attempt-repository';
 import { getAddOnSubmission } from '@/features/consumer/add-on-workflows.mjs';
 import { useTheme } from '@/hooks/use-theme';
+import { useNotification } from '@/components/ui/notification-popup';
 
 export default function ConsumerAddOnScreen() {
   const { accessToken, user, signOut } = useSession();
@@ -31,6 +32,7 @@ function ConsumerAddOnSession({
   userId, accessToken, signOut, initialProductId,
 }: { userId: string; accessToken: string; signOut: () => void; initialProductId?: string }) {
   const theme = useTheme();
+  const { showNotification } = useNotification();
   const [products, setProducts] = useState<Product[]>([]);
   const [productId, setProductId] = useState(initialProductId ?? '');
   const [quantity, setQuantity] = useState('1');
@@ -42,7 +44,6 @@ function ConsumerAddOnSession({
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState('');
   const [stateReady, setStateReady] = useState(false);
-  const [notice, setNotice] = useState('');
   const [loadVersion, setLoadVersion] = useState(0);
 
   useEffect(() => {
@@ -92,7 +93,6 @@ function ConsumerAddOnSession({
     busyRef.current = true;
     setBusy(true);
     setError('');
-    setNotice('');
     try {
       await saveConsumerAddOnState(userId, { attempt: currentAttempt, lastResult: result });
       setAttempt(currentAttempt);
@@ -100,7 +100,7 @@ function ConsumerAddOnSession({
       await saveConsumerAddOnState(userId, { lastResult: created });
       setAttempt(undefined);
       setResult(created);
-      setNotice(created.replayed ? 'Recovered the previously accepted request. No second add-on was created.' : 'Add-on request accepted by the backend.');
+      showNotification({ kind: 'success', title: 'Request status', message: created.replayed ? 'Recovered the previously accepted request. No second add-on was created.' : 'Add-on request accepted by the backend.' });
     } catch (cause) {
       if (isUnauthorizedError(cause)) signOut();
       if (cause instanceof ApiClientError && (cause.status === 400 || cause.status === 422)) {
@@ -160,7 +160,6 @@ function ConsumerAddOnSession({
       />
       {attempt ? <Text>Request status: awaiting confirmation. Retry will use the original product, quantity and idempotency key.</Text> : null}
       {error ? <StatePanel kind="error" title="Request not confirmed" message={error} /> : null}
-      {notice ? <StatePanel kind="success" title="Request status" message={notice} /> : null}
       <ActionButton title={busy ? 'Scheduling…' : attempt ? 'Retry same request' : 'Schedule add-on'} disabled={busy || !stateReady || (!attempt && (Boolean(loadError) || products.length === 0 || !selectedProduct))} onPress={() => void submit()} />
       {result ? (
         <View style={[styles.result, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>

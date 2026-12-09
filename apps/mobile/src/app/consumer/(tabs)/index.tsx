@@ -1,6 +1,6 @@
-import { Link, useFocusEffect, type Href } from 'expo-router';
-import { useCallback, useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { Link, type Href } from 'expo-router';
+import { useCallback, useEffect, useState } from 'react';
+import { RefreshControl, StyleSheet, View } from 'react-native';
 
 import { ActionButton } from '@/components/ui/action-button';
 import { AppScreen } from '@/components/ui/app-screen';
@@ -24,10 +24,11 @@ export default function ConsumerHome() {
   const [data, setData] = useState<HomeData | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (pull = false) => {
     if (!accessToken) return;
-    setLoading(true);
+    if (pull) setRefreshing(true); else setLoading(true);
     setError('');
     try {
       const [walletResult, subscriptionsResult, productsResult, rewardsResult] = await Promise.allSettled([
@@ -50,16 +51,17 @@ export default function ConsumerHome() {
       setError(cause instanceof Error ? cause.message : 'Could not load your overview.');
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }, [accessToken, signOut]);
 
-  useFocusEffect(useCallback(() => {
-    void load();
-  }, [load]));
+  useEffect(() => { void load(); }, [load]);
 
-  if (loading) return <AppScreen><StatePanel kind="loading" title="Loading your home" message="Getting your wallet and subscriptions." /></AppScreen>;
-  if (error) return <AppScreen><StatePanel kind="error" title="Home could not load" message={error} /><ActionButton onPress={() => void load()} title="Try again" /></AppScreen>;
-  if (!data) return <AppScreen><StatePanel title="No overview available" message="Try again to load your account." /><ActionButton onPress={() => void load()} title="Try again" /></AppScreen>;
+  const refreshControl = <RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />;
+
+  if (loading) return <AppScreen refreshControl={refreshControl}><StatePanel kind="loading" title="Loading your home" message="Getting your wallet and subscriptions." /></AppScreen>;
+  if (error) return <AppScreen refreshControl={refreshControl}><StatePanel kind="error" title="Home could not load" message={error} /><ActionButton onPress={() => void load()} title="Try again" /></AppScreen>;
+  if (!data) return <AppScreen refreshControl={refreshControl}><StatePanel title="No overview available" message="Try again to load your account." /><ActionButton onPress={() => void load()} title="Try again" /></AppScreen>;
 
   const activeSubscriptions = data.subscriptions.filter((subscription) => subscription.status === 'active');
   const productById = new Map(data.products.filter((product) => product.isActive).map((product) => [product._id, product]));
@@ -67,7 +69,7 @@ export default function ConsumerHome() {
   const twoDaySubscriptionCostPaise = dailySubscriptionCostPaise === null ? null : dailySubscriptionCostPaise * 2;
 
   return (
-    <AppScreen>
+    <AppScreen refreshControl={refreshControl}>
       <View style={styles.header}>
         <Text variant="caption" style={{ color: theme.primary, fontWeight: '700' }}>WORLI DAIRY</Text>
         <Text variant="title">Good day</Text>

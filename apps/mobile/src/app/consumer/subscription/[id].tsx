@@ -23,6 +23,7 @@ import {
 import { FREQUENCY_LABELS, isValidDate, WEEKDAY_LABELS } from '@/features/consumer/format';
 import type { Product, Subscription, SubscriptionFrequency } from '@/features/consumer/types';
 import { useTheme } from '@/hooks/use-theme';
+import { useNotification } from '@/components/ui/notification-popup';
 
 type ConfirmedAction =
   | { kind: 'update'; input: UpdateSubscriptionInput; summary: string }
@@ -39,6 +40,7 @@ const frequencies: { value: SubscriptionFrequency; label: string }[] = [
 
 export default function SubscriptionDetailScreen() {
   const theme = useTheme();
+  const { showNotification } = useNotification();
   const { id } = useLocalSearchParams<{ id: string }>();
   const { accessToken, signOut } = useSession();
   const [subscription, setSubscription] = useState<Subscription | null>(null);
@@ -53,7 +55,6 @@ export default function SubscriptionDetailScreen() {
   const [skipDate, setSkipDate] = useState('');
   const [confirmation, setConfirmation] = useState<ConfirmedAction | null>(null);
   const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -92,7 +93,6 @@ export default function SubscriptionDetailScreen() {
     busyRef.current = true;
     setBusy(true);
     setError('');
-    setMessage('');
     try {
       let updated: Subscription;
       let successMessage: string;
@@ -122,7 +122,7 @@ export default function SubscriptionDetailScreen() {
           break;
       }
       setSubscription(updated);
-      setMessage(successMessage);
+      showNotification({ kind: 'success', title: 'Subscription updated', message: successMessage });
       setConfirmation(null);
       try {
         setSubscription(await getSubscription(accessToken, id));
@@ -357,7 +357,6 @@ export default function SubscriptionDetailScreen() {
       ) : null}
 
       {error ? <StatePanel kind="error" title="Change not saved" message={error} /> : null}
-      {message ? <StatePanel kind="success" title="Subscription updated" message={message} /> : null}
       <ActionButton title="Refresh details" disabled={busy} onPress={() => void load()} />
     </AppScreen>
   );

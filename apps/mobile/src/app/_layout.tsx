@@ -6,6 +6,7 @@ import { useColorScheme } from 'react-native';
 import '@/global.css';
 
 import { Colors } from '@/constants/theme';
+import { NotificationProvider } from '@/components/ui/notification-popup';
 import { SessionProvider } from '@/features/auth/session-context';
 
 export default function RootLayout() {
@@ -17,8 +18,10 @@ export default function RootLayout() {
   }), [theme.background]);
   return (
     <SessionProvider>
-      <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
-      <Stack screenOptions={screenOptions} />
+      <NotificationProvider>
+        <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
+        <Stack screenOptions={screenOptions} />
+      </NotificationProvider>
     </SessionProvider>
   );
 }
