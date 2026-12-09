@@ -1,6 +1,5 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, TextInput, View } from 'react-native';
-import { useFocusEffect } from 'expo-router';
 
 import type { OrderContract } from '@worli-dairy/shared';
 import { ActionButton } from '@/components/ui/action-button';
@@ -10,10 +9,12 @@ import { Text } from '@/components/ui/text';
 import { Spacing } from '@/constants/theme';
 import { isUnauthorizedError } from '@/features/auth/api';
 import { useSession } from '@/features/auth/session-context';
-import { cancelOrder, listOrdersForDate } from '@/features/admin/api';
+import { cancelOrder, getAdminBusinessSettings, listOrdersForDate } from '@/features/admin/api';
 import { DeliveryActionHistory } from '@/features/admin/delivery-action-history';
 import { formatRupees, isValidDate } from '@/features/consumer/format';
 import { useTheme } from '@/hooks/use-theme';
+import { addBusinessCalendarDays, businessDateAt } from '@/features/business-date';
+import { DateField } from '@/components/ui/date-field';
 
 export default function AdminOrders() {
   const theme = useTheme();
@@ -29,8 +30,7 @@ export default function AdminOrders() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
-  const loadedDateRef = useRef(loadedDate);
-  loadedDateRef.current = loadedDate;
+  const [businessDateError, setBusinessDateError] = useState('');
 
   const loadOrders = useCallback(async (date: string, pull = false) => {
     if (!accessToken) return;
@@ -53,9 +53,21 @@ export default function AdminOrders() {
     }
   }, [accessToken, signOut]);
 
-  useFocusEffect(useCallback(() => {
-    if (loadedDateRef.current) void loadOrders(loadedDateRef.current);
-  }, [loadOrders]));
+  useEffect(() => {
+    if (!accessToken) return;
+    let active = true;
+    void getAdminBusinessSettings(accessToken).then((settings) => {
+      if (!active) return;
+      const tomorrow = addBusinessCalendarDays(businessDateAt(new Date(), settings.timezone), 1);
+      setDeliveryDate(tomorrow);
+      void loadOrders(tomorrow);
+    }).catch((cause) => {
+      if (!active) return;
+      if (isUnauthorizedError(cause)) signOut();
+      setBusinessDateError(cause instanceof Error ? cause.message : 'Could not load the configured business timezone. Choose a date manually.');
+    });
+    return () => { active = false; };
+  }, [accessToken, loadOrders, signOut]);
 
   async function submitCancellation(order: OrderContract) {
     if (!accessToken || !loadedDate || busyOrderId) return;
@@ -103,18 +115,10 @@ export default function AdminOrders() {
       <Text variant="title">Orders</Text>
       <Text style={{ color: theme.textSecondary }}>Select a delivery date explicitly. The device date is not assumed to match the backend business date.</Text>
       <View style={styles.dateRow}>
-        <TextInput
-          accessibilityLabel="Delivery date"
-          autoCapitalize="none"
-          maxLength={10}
-          onChangeText={setDeliveryDate}
-          placeholder="YYYY-MM-DD"
-          placeholderTextColor={theme.textSecondary}
-          style={[styles.input, { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border }]}
-          value={deliveryDate}
-        />
+        <DateField label="Delivery date" value={deliveryDate} onChange={setDeliveryDate} allowPast />
         <ActionButton title={loading ? 'Loading…' : 'Load date'} disabled={loading || refreshing} onPress={() => void loadOrders(deliveryDate.trim())} />
       </View>
+      {businessDateError ? <StatePanel kind="error" title="Business date unavailable" message={`${businessDateError} You can still select another date.`} /> : null}
       {deliveryDate.length > 0 && !isValidDate(deliveryDate.trim()) ? <Text style={{ color: theme.danger }}>Enter an existing calendar date as YYYY-MM-DD.</Text> : null}
       {loadedDate ? <Text style={{ color: theme.textSecondary }}>Showing backend orders for {loadedDate}.</Text> : null}
       {error ? <StatePanel kind="error" title="Order request needs attention" message={error} /> : null}
@@ -146,8 +150,8 @@ export default function AdminOrders() {
                 />
                 {expanded ? <View style={styles.details}>
                   <Text variant="heading">Items</Text>
-                  {order.items.map((item) => <Text key={`${order.id}-${item.productId}-${item.subscriptionId}`}>
-                    {item.productName} · {item.subscriptionQuantity} × {item.productQuantity} {item.productUnit} · {formatRupees(item.lineTotalPaise)}
+                  {order.items.map((item) => <Text key={`${order.id}-${item.addOnId ?? item.subscriptionId}-${item.productId}`}>
+                    {item.addOnId ? 'Add-on' : 'Subscription'} · {item.productName} · {item.subscriptionQuantity} × {item.productQuantity} {item.productUnit} · {formatRupees(item.lineTotalPaise)}
                   </Text>)}
                   <Text>Total: {formatRupees(order.totalAmountPaise)}</Text>
                   {order.deliveredAt ? <Text>Delivered at {new Date(order.deliveredAt).toLocaleString()}</Text> : null}
@@ -191,7 +195,7 @@ export default function AdminOrders() {
 }
 
 const styles = StyleSheet.create({
-  dateRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
+  dateRow: { gap: Spacing.two },
   input: { minHeight: 48, flex: 1, borderWidth: 1, borderRadius: 10, paddingHorizontal: Spacing.three, paddingVertical: Spacing.two },
   reason: { minHeight: 84, textAlignVertical: 'top' },
   list: { gap: Spacing.three, paddingBottom: Spacing.five },

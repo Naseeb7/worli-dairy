@@ -1,5 +1,5 @@
-import { Link, useFocusEffect, type Href } from 'expo-router';
-import { useCallback, useMemo, useState } from 'react';
+import { Link, type Href } from 'expo-router';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 
 import { ActionButton } from '@/components/ui/action-button';
@@ -55,7 +55,7 @@ export default function ConsumerCatalogueScreen() {
     [subscriptions],
   );
 
-  useFocusEffect(useCallback(() => { void load(); }, [load]));
+  useEffect(() => { void load(); }, [load]);
 
   return (
     <AppScreen scroll={false}>

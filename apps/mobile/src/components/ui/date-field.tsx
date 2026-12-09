@@ -1,6 +1,6 @@
 import DateTimePicker from '@expo/ui/community/datetime-picker';
 import { useState } from 'react';
-import { Modal, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { Modal, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
@@ -8,35 +8,51 @@ import { useTheme } from '@/hooks/use-theme';
 import { ActionButton } from './action-button';
 import { Text } from './text';
 
-export function DateField({ label, value, onChange, minimumDate, optional = false }: {
+export function DateField({ label, value, onChange, minimumDate, optional = false, allowPast = false }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   minimumDate?: string;
   optional?: boolean;
+  allowPast?: boolean;
 }) {
   const theme = useTheme();
   const [visible, setVisible] = useState(false);
   const initialDate = parseDate(value) ?? parseDate(minimumDate ?? '') ?? new Date();
-  const minimum = parseDate(minimumDate ?? '') ?? startOfToday();
+  const minimum = parseDate(minimumDate ?? '') ?? (allowPast ? undefined : startOfToday());
+  const changeDate = (date: string) => {
+    if (!parseDate(date) || (minimum && date < formatDate(minimum))) return;
+    onChange(date);
+  };
   const selectDate = (_event: unknown, date?: Date) => {
-    if (date) onChange(formatDate(date));
+    if (date) changeDate(formatDate(date));
     setVisible(false);
   };
 
   return (
     <View style={styles.container}>
       <Text>{label}</Text>
-      <Pressable accessibilityRole="button" onPress={() => setVisible(true)} style={[styles.field, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
-        <Text style={{ color: value ? theme.text : theme.textSecondary }}>{value || (optional ? 'Choose a date (optional)' : 'Choose a date')}</Text>
-      </Pressable>
+      {Platform.OS === 'web' ? (
+        <TextInput
+          accessibilityLabel={label}
+          value={value}
+          onChangeText={changeDate}
+          placeholder={optional ? 'Choose a date (optional)' : 'Choose a date'}
+          style={[styles.field, { color: theme.text, backgroundColor: theme.backgroundElement, borderColor: theme.border }]}
+          {...({ type: 'date' } as object)}
+        />
+      ) : (
+        <Pressable accessibilityRole="button" onPress={() => setVisible(true)} style={[styles.field, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
+          <Text style={{ color: value ? theme.text : theme.textSecondary }}>{value || (optional ? 'Choose a date (optional)' : 'Choose a date')}</Text>
+        </Pressable>
+      )}
       {optional && value ? <ActionButton title="Use backend-selected date" onPress={() => onChange('')} /> : null}
       {Platform.OS === 'android' && visible ? (
         <DateTimePicker
           mode="date"
           presentation="dialog"
           value={initialDate}
-          minimumDate={minimum}
+          {...(minimum ? { minimumDate: minimum } : {})}
           onValueChange={selectDate}
           onDismiss={() => setVisible(false)}
         />
@@ -51,7 +67,7 @@ export function DateField({ label, value, onChange, minimumDate, optional = fals
               display="inline"
               presentation="inline"
               value={initialDate}
-              minimumDate={minimum}
+              {...(minimum ? { minimumDate: minimum } : {})}
               onValueChange={selectDate}
               onDismiss={() => setVisible(false)}
             />

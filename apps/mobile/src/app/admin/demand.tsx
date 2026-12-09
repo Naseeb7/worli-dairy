@@ -70,9 +70,9 @@ export default function AdminDemandScreen() {
             <>
               <Text variant="heading">Product demand</Text>
               {demand.products.length === 0 ? <StatePanel title="No product demand returned" message="The completed backend demand sheet contains no product rows." /> : demand.products.map((product) => (
-                <View key={product.productId} style={[styles.row, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
+                <View key={`${product.productId}:${product.productQuantity}:${product.productUnit}`} style={[styles.row, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>
                   <Text variant="heading">{product.productName}</Text>
-                  <Text>{product.quantity} {product.productUnit}</Text>
+                  <Text>{product.quantity} packs · {product.productQuantity} {product.productUnit} per pack</Text>
                 </View>
               ))}
               <View style={[styles.card, { backgroundColor: theme.backgroundElement, borderColor: theme.border }]}>

@@ -20,6 +20,7 @@ import type { AddOnAttempt } from '@/features/consumer/add-on-attempt-repository
 import { getAddOnSubmission } from '@/features/consumer/add-on-workflows.mjs';
 import { useTheme } from '@/hooks/use-theme';
 import { useNotification } from '@/components/ui/notification-popup';
+import { Link } from 'expo-router';
 
 export default function ConsumerAddOnScreen() {
   const { accessToken, user, signOut } = useSession();
@@ -169,6 +170,7 @@ function ConsumerAddOnSession({
           <Text>Status: {result.status.replaceAll('_', ' ')}</Text>
           {result.replayed ? <Text>This is a replay of an already accepted request.</Text> : null}
           {result.orderId ? <Text>Order reference: {result.orderId}</Text> : null}
+          <Link href="/consumer/add-on-history" asChild><ActionButton title="View all add-ons" style={{ backgroundColor: theme.backgroundSelected }} /></Link>
         </View>
       ) : null}
     </AppScreen>

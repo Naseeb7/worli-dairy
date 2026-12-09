@@ -52,6 +52,11 @@ export async function createConsumerAddOn(
   return response.data;
 }
 
+export async function listConsumerAddOns(accessToken: string): Promise<ConsumerAddOnContract[]> {
+  const response = await apiRequest<{ addOns: ConsumerAddOnContract[] }>('/add-ons', { accessToken });
+  return response.data.addOns;
+}
+
 export async function listConsumerDeliveryCalendar(
   accessToken: string,
   from: string,

@@ -33,6 +33,7 @@ export default function ConsumerAccountScreen() {
       </View>
       <ActionButton title="Delivery instructions" onPress={() => router.push('/consumer/delivery-instructions' as Href)} />
       <ActionButton title="Delivery calendar" onPress={() => router.push('/consumer/delivery-calendar' as Href)} />
+      <ActionButton title="Add-on history" onPress={() => router.push('/consumer/add-on-history' as Href)} />
       <ActionButton title="Sign out" onPress={handleSignOut} />
     </AppScreen>
   );

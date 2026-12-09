@@ -127,6 +127,7 @@ export default function ConsumerHome() {
         <Link href="/consumer/catalog" asChild><ActionButton title="Browse catalogue" /></Link>
         <Link href="/consumer/create-subscription" asChild><ActionButton title="Create subscription" /></Link>
         <Link href={'/consumer/add-on' as Href} asChild><ActionButton title="Schedule one-time add-on" /></Link>
+        <Link href={'/consumer/add-on-history' as Href} asChild><ActionButton title="View add-on history" /></Link>
         <Link href={'/consumer/delivery-calendar' as Href} asChild><ActionButton title="Delivery calendar" /></Link>
         <Link href={'/consumer/offers-rewards' as Href} asChild><ActionButton title="Offers & rewards" /></Link>
       </View>
