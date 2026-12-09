@@ -15,7 +15,7 @@ export default function WelcomeScreen() {
         <Text variant="caption" style={{ color: theme.primary, fontWeight: '700', letterSpacing: 1.2 }}>WORLI DAIRY</Text>
         <Text variant="title" style={{ color: theme.text }}>Welcome</Text>
         <Text style={{ color: theme.textSecondary }}>Sign in to continue to your Worli Dairy account.</Text>
-        <Link href="/sign-in" asChild>
+        <Link href="/sign-in" replace asChild>
           <ActionButton title="Sign in" />
         </Link>
       </View>

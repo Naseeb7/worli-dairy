@@ -69,7 +69,7 @@ test('sign-out clears session and replaces the route with the welcome screen', a
 test('welcome screen offers one global sign-in action and Consumer Home has no sign-in fallback', async () => {
   const welcome = await readFile(new URL('../../app/index.tsx', import.meta.url), 'utf8');
   const consumerHome = await readFile(new URL('../../app/consumer/index.tsx', import.meta.url), 'utf8');
-  assert.match(welcome, /href="\/sign-in"/);
+  assert.match(welcome, /href="\/sign-in" replace/);
   assert.match(welcome, /title="Sign in"/);
   assert.doesNotMatch(welcome, /Choose your workspace|USER_ROLES/);
   assert.doesNotMatch(consumerHome, /ConsumerSignInScreen|sign-in/);
