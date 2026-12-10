@@ -1,71 +1,124 @@
 # Backend setup and operations
 
-## Start locally
+Express API for Worli Dairy. The backend owns authentication, role authorization, business rules, MongoDB persistence, payment verification and scheduled operations.
 
-From the repository root:
+## Requirements
 
-1. Run `npm install`.
-2. Copy `apps/backend/.env.example` to `apps/backend/.env`. Replace all placeholder secrets and payment credentials before using protected or payment features.
-3. Run MongoDB as a replica set. A local single-node replica set named `rs0` can use `mongodb://127.0.0.1:27017/worli-dairy?replicaSet=rs0`.
-4. Seed the fictional demo records with `npm run seed --workspace @worli-dairy/backend`. Seeding is idempotent and does not overwrite existing user/product profile values or wallet balances.
-5. Start the API with `npm run dev --workspace @worli-dairy/backend`; production uses `npm run build --workspace @worli-dairy/backend` followed by `npm start --workspace @worli-dairy/backend`.
+- Node.js 22.13 or newer.
+- npm.
+- MongoDB running as a replica set. Financial and multi-record workflows use transactions.
 
-The API listens on `PORT` (default 5000), exposes `/health`, and serves versioned REST routes under `/api/v1`.
+## Local setup
 
-## Demo logins and roles
+Run commands from the repository root:
 
-Use the fixed assignment OTP `123456` with these seeded fictional phone numbers:
+```bash
+npm install
+cp apps/backend/.env.example apps/backend/.env
+npm run seed --workspace @worli-dairy/backend
+npm run dev --workspace @worli-dairy/backend
+```
 
-- Admin: `9220000001`
-- Riders: `9110000001`, `9110000002`
-- Active subscribed consumers: `9000000001`–`9000000020`
-- New consumer without a subscription: `9000000021`
+The API listens on `PORT` (default `5000`), exposes `/health`, and serves versioned endpoints under `/api/v1`.
 
-Backend authorization enforces the `consumer`, `rider` and `admin` roles. The OTP is for demonstration only and is not delivered by SMS.
+For a local single-node replica set named `rs0`, a MongoDB URI can look like:
 
-## Environment configuration
+```text
+mongodb://127.0.0.1:27017/worli-dairy?replicaSet=rs0
+```
 
-Copy `.env.example` and configure values through the backend environment. `src/config/env.ts` is the centralized parser.
+Production build and start:
+
+```bash
+npm run build --workspace @worli-dairy/backend
+npm start --workspace @worli-dairy/backend
+```
+
+## Environment
+
+Use `apps/backend/.env.example` as the template. The validated variables are parsed in `src/config/env.ts`.
 
 - `NODE_ENV`, `PORT`, `MONGODB_URI`
-- `JWT_SECRET`, `JWT_EXPIRES_IN`
-- `ORDER_GENERATION_SECRET` for protected internal job-trigger routes (not used by in-process cron)
-- Razorpay Test Mode only: `RAZORPAY_KEY_ID` (`rzp_test_...`), `RAZORPAY_KEY_SECRET`, and `RAZORPAY_WEBHOOK_SECRET`
-- `RECHARGE_MIN_AMOUNT_PAISE`, `RECHARGE_MAX_AMOUNT_PAISE`
+- `JWT_SECRET` (minimum 32 characters), `JWT_EXPIRES_IN`
+- `ORDER_GENERATION_SECRET` for protected internal job-trigger endpoints
+- `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` — Razorpay Test Mode only
+- `RECHARGE_MIN_AMOUNT_PAISE`, `RECHARGE_MAX_AMOUNT_PAISE` — optional recharge limits in paise
 
-Never place backend credentials in the mobile app or commit real secrets. The MongoDB URI must point to a replica set because financial and order workflows use transactions. Persisted application settings default to cutoff `20:00`, rider lockout `07:00`, and timezone `Asia/Kolkata`.
+Never commit real credentials or expose backend secrets in the mobile app. Configure Razorpay credentials on the server only. The MongoDB URI must target a replica set or compatible managed MongoDB deployment.
+
+Persisted application settings default to a subscription cutoff of `20:00`, rider lockout of `07:00`, and timezone `Asia/Kolkata`. The rider delivery window opens at 04:00 IST.
+
+## Hosted API
+
+- Base URL: https://worli-dairy-api-xm1j.onrender.com
+- Health endpoint: https://worli-dairy-api-xm1j.onrender.com/health
+- API base path: `https://worli-dairy-api-xm1j.onrender.com/api/v1`
+
+The hosted service uses Render Free. It may sleep after inactivity; the first request can incur a cold start. In-process cron jobs run only while the service process is awake and do not run during sleep. This is an assignment deployment trade-off, not a durable production scheduling design.
+
+## Demo accounts and OTP
+
+All seeded data is fictional. Use the fixed assignment OTP `123456`.
+
+| Role | Phone | Details |
+|---|---|---|
+| Admin | `9220000001` | Admin operations |
+| Rider | `9110000001` | Assigned route |
+| Rider | `9110000002` | Assigned route |
+| Consumer | `9000000002` | Active subscription, funded wallet, streak and delivery history |
+| Consumer | `9000000021` | No active subscription |
+
+The submission seed also creates the catalogue, consumer accounts, rider routes, subscriptions, wallets, offers and delivery history required for the walkthrough.
+
+## Submission seed
+
+Use the dedicated submission seed only against a fresh, explicitly named demo database. It requires `SEED_TARGET_DATABASE` and verifies that the database name in `MONGODB_URI` matches that target before writing.
+
+Example for a local disposable database:
+
+```bash
+SEED_TARGET_DATABASE=worli-dairy-submission-test npm run seed:submission --workspace @worli-dairy/backend
+```
+
+PowerShell:
+
+```powershell
+$env:SEED_TARGET_DATABASE = "worli-dairy-submission-test"
+npm run seed:submission --workspace @worli-dairy/backend
+```
+
+The script reuses the existing seed logic and verifies the minimum submission data. It does not clear the database. Do not run it against a database containing unrelated or production data.
 
 ## Scheduled operations
 
-`src/server.ts` registers the cron jobs after MongoDB connects. No separate scheduler service or external scheduler is required for normal assignment operation.
+Cron jobs are registered after MongoDB connects. They poll once per minute in `Asia/Kolkata` and call the existing domain services; the scheduler does not duplicate business logic.
 
-The `node-cron` tasks poll every minute with `timezone: Asia/Kolkata` and overlap prevention enabled:
+- **Order generation:** Generates eligible next-day orders using the persisted cutoff/settings snapshot. Default cutoff: 20:00 IST.
+- **Delivery lockout:** Marks remaining open stops Not Delivered with reason `missed delivery window` at the 07:00 IST lockout. It does not debit wallets.
 
-- **Order generation:** Calls the existing generation service. That service applies the persisted business cutoff/settings revision and generates the next eligible delivery date. The default cutoff is 20:00 IST.
-- **Delivery lockout:** Calls the existing pending-stop sweep. Due open orders become Not Delivered with `missed delivery window` and no wallet debit. The default lockout is 07:00 IST. Rider requests are independently rejected or routed to review based on server receipt time.
+Rider delivery actions are independently enforced by backend server time. Requests received after lockout are not accepted as on-time deliveries based on device timestamps; late actions follow the Admin review path. Repeated lockout processing is safe against duplicate outcomes and charges.
 
-The minute cadence lets persisted cutoff/lockout settings remain authoritative and avoids duplicating cutoff calculations in the scheduler. At default settings the corresponding service is triggered on the 20:00 and 07:00 IST ticks. The cron callback contains no business logic.
+Order generation uses database leasing and idempotent writes. Transient failures have bounded retries; a later tick can recover eligible work after a lease expires. Runs requiring Admin attention use the existing Admin retry workflow.
 
-Order generation is protected by a database lease and idempotent order/ledger writes. A single invocation has bounded transient retries; if the process stops, a later tick can recover an eligible run after its lease expires. Runs requiring Admin attention use the existing Admin retry endpoint and are not silently reset by cron. The lockout sweep can run repeatedly without creating duplicate outcomes or charges. Logs include job start, completion status/counts and failures.
+The internal endpoints `POST /api/v1/internal/order-generation` and `POST /api/v1/internal/delivery-lockout` require the backend-only `ORDER_GENERATION_SECRET`. They are not needed for normal cron operation.
 
-Hosted execution requires the backend process to remain running. In-process jobs stop when the process stops; this is acceptable for the assignment. Use one continuously running backend instance for predictable assignment scheduling. A managed scheduler can replace this process-local trigger in production. No hosted URL or deployment credentials are currently recorded for this project.
+## Payment safety
 
-The protected internal endpoints `POST /api/v1/internal/order-generation` and `POST /api/v1/internal/delivery-lockout` remain available for controlled operations and require `x-order-generation-secret` matching the backend-only `ORDER_GENERATION_SECRET`. They are not needed for normal cron operation. Admin generation inspection/retry/backfill uses authenticated Admin endpoints; backfill is restricted to the latest eligible missed date before its rider lockout.
-
-## Demo workflows
-
-- Consumer: authenticate, browse active products, manage subscriptions, view wallet/recharge history, check offers, view delivery calendar and manage saved delivery instructions.
-- Rider: authenticate, open today's assigned route/load, inspect customer address/instructions and submit a delivery result with required proof.
-- Admin: authenticate to manage products/settings/routes/offers/customers and inspect generation, delivery-review and reconciliation operations.
-
-Seeded demo data includes the product catalogue, 20 subscribed consumers, one consumer without a subscription, riders, Admin, subscriptions, rider mappings/routes, wallets, and coherent generated-order/delivery records. It is safe to rerun. The no-subscription consumer is excluded from seeded route stops and operational order/history generation. On upgrade from the earlier seed, only that account's deterministic seed-created subscription is removed; generated orders, delivery history, wallet and ledger records remain intact. Actual historical delivery records are preserved; the seed does not fabricate records that would conflict with their related order, wallet or delivery state.
+- The server creates Razorpay orders.
+- The server verifies payment signatures and webhook signatures.
+- Wallet credit is idempotent so duplicate callbacks or webhook deliveries do not credit twice.
+- Use Test Mode only for this assignment. Never expose the Razorpay secret or webhook secret to the app.
 
 ## Checks
 
-Run from repository root:
+Run from the repository root:
 
-- `npm test --workspace @worli-dairy/backend -- --runInBand <focused-test-file>`
-- `npm run typecheck --workspace @worli-dairy/backend`
-- `npm run build --workspace @worli-dairy/backend`
+```bash
+npm run typecheck --workspace @worli-dairy/backend
+npm run build --workspace @worli-dairy/backend
+npm test --workspace @worli-dairy/backend
+```
 
-The opt-in transaction integration suites require a reachable MongoDB replica set and their corresponding `RUN_*_INTEGRATION_TESTS=true` environment flag.
+Transaction integration tests require a reachable MongoDB replica set and their corresponding opt-in environment flags.
+
+See the [root README](../../README.md) for the complete assignment overview and business answers. See the [mobile README](../mobile/README.md) for app configuration and Android build instructions.
