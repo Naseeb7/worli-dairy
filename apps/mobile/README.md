@@ -1,56 +1,85 @@
-# Welcome to your Expo app 👋
+# Mobile application
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+React Native application built with Expo and Expo Router. It provides the Consumer, Rider and Admin experiences in one Android app.
 
-## Get started
+## Requirements
 
-1. Install dependencies
+- Node.js 22.13 or newer (required by the configured Expo SDK).
+- npm.
+- Android device or emulator for runtime testing.
+- A running Worli Dairy API.
 
-   ```bash
-   npm install
-   ```
+## Configure the API
 
-2. Start the app
+Create `.env` in this directory:
 
-   ```bash
-   npx expo start
-   ```
-
-In the output, you'll find options to open the app in a
-
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
-
-You can start developing by editing the files inside the **src/app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
-
-## Get a fresh project
-
-When you're ready, run:
-
-```bash
-npm run reset-project
+```env
+EXPO_PUBLIC_API_BASE_URL=http://localhost:5000/api/v1
 ```
 
-This command will move the starter code to the **example** directory and create a blank **src/app** directory where you can start developing.
+Use the appropriate reachable backend URL for your device. For a physical Android device, `localhost` refers to the device itself; use the development machine's LAN address. The hosted API is:
 
-### Other setup steps
+```env
+EXPO_PUBLIC_API_BASE_URL=https://worli-dairy-api-xm1j.onrender.com/api/v1
+```
 
-- To set up ESLint for linting, run `npx expo lint`, or follow our guide on ["Using ESLint and Prettier"](https://docs.expo.dev/guides/using-eslint/)
-- If you'd like to set up unit testing, follow our guide on ["Unit Testing with Jest"](https://docs.expo.dev/develop/unit-testing/)
-- Learn more about the TypeScript setup in this template in our guide on ["Using TypeScript"](https://docs.expo.dev/guides/typescript/)
+Do not put JWT secrets, MongoDB credentials, Razorpay secrets or other backend-only values in the mobile environment.
 
-## Learn more
+## Install and run
 
-To learn more about developing your project with Expo, look at the following resources:
+From the repository root:
 
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
+```bash
+npm install
+npm run dev --workspace @worli-dairy/mobile
+```
 
-## Join the community
+Use the Expo CLI prompts to open the app on an Android device or emulator. The backend must be running and reachable.
 
-Join our community of developers creating universal apps.
+## Android APK
 
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+The Android internal-distribution APK is built with EAS using the `preview` profile in `eas.json`. The profile produces an APK:
+
+```bash
+eas build --platform android --profile preview
+```
+
+The configured Android application ID is `com.worlidairy.app`. The completed APK is supplied as a separate assignment submission artifact.
+
+## Demo sign-in
+
+Use the assignment OTP `123456`:
+
+| Role | Phone | Demo state |
+|---|---|---|
+| Consumer | `9000000002` | Active subscription, funded wallet and delivery history |
+| Consumer | `9000000021` | New account without an active subscription |
+| Rider | `9110000001` | Assigned delivery route |
+| Admin | `9220000001` | Admin operations |
+
+All accounts and operational data are fictional. Razorpay recharge is Test Mode only.
+
+## Role walkthrough
+
+- **Consumer:** catalogue, subscription frequency and quantity, skip/pause, add-ons, wallet recharge, offers, calendar and delivery instructions.
+- **Rider:** assigned route and load, stop details, delivery outcome and proof, offline action queue and synchronization.
+- **Admin:** products, customers, subscriptions, wallet operations, offers, routes, demand and delivery operations.
+
+The Admin role is available in this app; there is no separate Admin web URL.
+
+## Delivery and timezone behavior
+
+- All business cutoffs use `Asia/Kolkata`, regardless of device timezone.
+- Subscription changes lock at 20:00 IST for the next delivery day.
+- The rider delivery window is 04:00–07:00 IST.
+- The backend enforces the 07:00 lockout using server time. A device timestamp does not override the server deadline.
+
+## Checks
+
+From the repository root:
+
+```bash
+npm run typecheck --workspace @worli-dairy/mobile
+```
+
+See the [root README](../../README.md) for architecture, assignment decisions and the full demo overview. See the [backend README](../backend/README.md) for API configuration and seed instructions.
