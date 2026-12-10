@@ -82,10 +82,15 @@ npm run seed --workspace @worli-dairy/backend
 npm run dev --workspace @worli-dairy/backend
 ```
 
-In another terminal, configure the mobile API base URL in `apps/mobile/.env` and start Expo:
+In another terminal, create `apps/mobile/.env` with the local API URL:
+
+```env
+EXPO_PUBLIC_API_BASE_URL=http://localhost:5000/api/v1
+```
+
+Then start Expo:
 
 ```bash
-EXPO_PUBLIC_API_BASE_URL=http://localhost:5000/api/v1
 npm run dev --workspace @worli-dairy/mobile
 ```
 
