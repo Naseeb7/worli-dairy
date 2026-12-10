@@ -1,104 +1,139 @@
 # Worli Dairy
 
-Worli Dairy is a milk subscription and delivery management application. It is a TypeScript monorepo with an Expo mobile app, an Express API, MongoDB persistence, and a small shared contracts package.
+A dairy subscription and early-morning delivery application built as a TypeScript monorepo. The project includes a shared backend, an Expo mobile app for Consumer, Rider and Admin roles, subscription and wallet workflows, delivery operations, demand planning, and Razorpay Test Mode recharge.
+
+## Submission links
+
+- **Repository:** https://github.com/Naseeb7/worli-dairy
+- **Hosted API:** https://worli-dairy-api-xm1j.onrender.com
+- **API health:** https://worli-dairy-api-xm1j.onrender.com/health
+- **Android APK:** Built with EAS; provided as a separate submission artifact.
+- **Admin access:** In the Android app after signing in with the Admin demo account. There is no separate Admin URL.
+
+The hosted backend and demo database are deployed. The hosted Consumer, Rider and Admin flows, subscription/delivery/demand workflows, and Razorpay Test Mode recharge were tested using the app configured against the hosted API.
+
+## Demo accounts
+
+Use the assignment OTP `123456` for all demo accounts.
+
+| Role | Phone | Account |
+|---|---|---|
+| Consumer | `9000000002` | Active subscription, funded wallet and delivery history |
+| Consumer | `9000000021` | New account without an active subscription |
+| Rider | `9110000001` | Assigned delivery route |
+| Admin | `9220000001` | Operational management |
+
+All records are fictional demo data. Razorpay is configured for Test Mode only. Do not use real payment details.
+
+## Core workflows
+
+### Consumer
+- Browse the dairy catalogue and manage daily, alternate-day or weekday subscriptions.
+- Change quantity, skip a date, or pause a subscription.
+- Add eligible add-ons, recharge the wallet using Razorpay Test Mode, and view wallet activity.
+- Review offers and savings, delivery calendar, and saved delivery instructions.
+
+### Rider
+- View assigned route, customer addresses, instructions and load summary.
+- Record Delivered or Not Delivered outcomes with the required delivery evidence.
+- Queue actions while offline and synchronize them when connectivity returns.
+- Delivery actions are enforced by the backend using server time.
+
+### Admin
+- Manage products, customers, subscriptions, wallets, offers, riders and routes.
+- Review delivery outcomes and operational records.
+- Inspect next-day demand and delivery summaries.
+- Configure subscription cutoff and rider lockout settings.
+
+## Business rules
+
+- Business timezone: **Asia/Kolkata (IST)**, independent of the device timezone.
+- Subscription cutoff: **20:00 IST**. A change before cutoff affects the next delivery day; a change at or after cutoff affects the day after tomorrow.
+- Delivery window: **04:00–07:00 IST**.
+- At 07:00, remaining open stops become Not Delivered with reason `missed delivery window`; no wallet debit is made.
+- A late offline action is not accepted based on the phone's clock. Server receipt time is authoritative; late actions enter the existing Admin review flow.
+- Wallet debit occurs only after a successful delivery. Not Delivered outcomes are not charged.
+- Offer eligibility and reward issuance are decided server-side and protected against duplicate application.
 
 ## Architecture
 
-- `apps/mobile` — React Native + Expo Router consumer, rider and admin clients.
-- `apps/backend` — Express 5 modular monolith. Domain modules own their routes, services, models and validation.
-- `packages/shared` — Cross-platform API contracts, role identifiers and constants. Business rules, database models, authorization and secrets remain backend-owned.
-- npm workspaces and Turborepo coordinate builds and typechecks.
-- MongoDB transactions protect financial and multi-record operations. Use a replica set for local and hosted MongoDB.
+- `apps/mobile`: React Native, Expo and Expo Router app.
+- `apps/backend`: Express API, domain services, validation, authentication, persistence and scheduled jobs.
+- `packages/shared`: shared types, contracts and constants.
+- npm workspaces and Turborepo coordinate the monorepo.
+- MongoDB transactions protect multi-record and financial operations; use a replica set.
+- API routes are versioned under `/api/v1`.
 
-The backend exposes REST endpoints under `/api/v1`. Success and error envelopes are centralized in the backend. Authentication uses a documented fixed assignment OTP and backend-signed JWT bearer tokens.
+See [mobile setup](apps/mobile/README.md) and [backend setup and operations](apps/backend/README.md).
 
 ## Local setup
 
-Requirements: Node.js 20 or newer, npm, and MongoDB running as a replica set (transactions are required).
+Requirements: Node.js 22.13 or newer, npm, and MongoDB running as a replica set.
 
-1. Install workspace dependencies: `npm install`.
-2. Copy `apps/backend/.env.example` to `apps/backend/.env` and replace placeholder secrets/credentials.
-3. Initialize a local single-node replica set named `rs0`, then use a URI such as `mongodb://127.0.0.1:27017/worli-dairy?replicaSet=rs0`.
-4. Seed demo data: `npm run seed --workspace @worli-dairy/backend`.
-5. Start the backend and mobile app with `npm run dev`, or start only the backend with `npm run dev --workspace @worli-dairy/backend`.
+```bash
+npm install
+cp apps/backend/.env.example apps/backend/.env
+```
 
-For backend production mode, build with `npm run build --workspace @worli-dairy/backend`, then run `npm start --workspace @worli-dairy/backend`.
+Configure the backend environment, start a local MongoDB replica set, then seed and run the backend:
 
-## Backend environment
+```bash
+npm run seed --workspace @worli-dairy/backend
+npm run dev --workspace @worli-dairy/backend
+```
 
-The validated environment variables are defined in `apps/backend/src/config/env.ts`; use `.env.example` as the exact template.
+In another terminal, configure the mobile API base URL in `apps/mobile/.env` and start Expo:
 
-- `NODE_ENV`, `PORT`, `MONGODB_URI` — runtime and database connection.
-- `JWT_SECRET` (at least 32 characters), `JWT_EXPIRES_IN` — backend session signing.
-- `ORDER_GENERATION_SECRET` — backend-only credential for the retained protected internal job-trigger APIs. The in-process cron jobs do not require an external scheduler.
-- `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` — test-mode payment credentials; the key ID must begin with `rzp_test_`. API key and API secret must be configured together. Never put these values in mobile configuration.
-- `RECHARGE_MIN_AMOUNT_PAISE`, `RECHARGE_MAX_AMOUNT_PAISE` — optional integer-paise recharge limits (defaults: 100 and 1,000,000).
+```bash
+EXPO_PUBLIC_API_BASE_URL=http://localhost:5000/api/v1
+npm run dev --workspace @worli-dairy/mobile
+```
 
-Persisted application settings are separate from environment configuration. Defaults are a 20:00 subscription cutoff, 07:00 rider lockout, and `Asia/Kolkata` timezone.
+For the exact environment variables, seed options, EAS build profile and operational details, see the app-specific READMEs.
 
-## Roles and demo login
+## Assignment questions
 
-The backend enforces role access on protected endpoints. Consumers manage their own subscriptions, wallet, offers and delivery history; riders read assigned stops and record delivery outcomes; Admins manage products, settings, customers, routes, offers and operational reviews.
+### 1. A customer taps “skip tomorrow” at 8:05 PM, five minutes after cutoff. What should the app do and why?
 
-The idempotent development seed supplies 20 active subscribed consumers and one active consumer without a subscription. All demo accounts use the assignment OTP `123456`:
+The app should explain that tomorrow's delivery is already locked and schedule the skip for the day after tomorrow. It should not silently remove tomorrow's delivery. The 20:00 IST cutoff gives operations time to finalize demand, procurement and rider loads. Applying late changes to the next eligible day keeps the customer-facing schedule consistent with the operational plan.
 
-- Admin: `9220000001`
-- Riders: `9110000001`, `9110000002`
-- Active Consumer: `9000000001` (subscribed)
-- New Consumer: `9000000021` (no subscription)
+### 2. A rider marks an order Not Delivered. What happens to the wallet, unsold milk and customer?
 
-Do not use these demo credentials as production accounts. See [backend demo and operations notes](apps/backend/README.md).
+The customer is not charged and the wallet is unchanged. The stop records the Not Delivered outcome and its reason, and the customer is notified. The undelivered product returns to the hub for physical reconciliation and disposition. The demo records delivery outcomes and financial effects; it does not claim a complete physical inventory reconciliation system.
 
-## In-process scheduled jobs
+### 3. A rider records Delivered offline at 6:55 AM but the phone syncs at 7:20 AM. How should the system decide?
 
-After MongoDB connects, the backend starts two in-process cron jobs. They poll once per minute in the explicit `Asia/Kolkata` timezone and call the existing services, which determine whether work is due using persisted settings and order snapshots:
+The backend uses server receipt time, not the device clock or the timestamp supplied by the phone. Since the request arrives after the 07:00 lockout, it must not automatically complete the delivery or debit the wallet. It enters the Admin review flow with its available evidence. An Admin decision determines whether the outcome is accepted; the wallet is not charged before approval.
 
-- Order generation creates the next eligible delivery date after the active cutoff (default 20:00 IST).
-- Delivery lockout marks remaining due open stops Not Delivered with reason `missed delivery window` (default 07:00 IST); it does not debit wallets.
+### 4. How should tomorrow's demand be forecast beyond existing subscriptions?
 
-The order generator has its own bounded retry, lease and idempotency protections. A process restart lets the next cron tick resume eligible work; a generation run that reaches Admin attention remains subject to the existing Admin retry workflow. Lockout can be safely invoked repeatedly. Rider APIs independently enforce the server-side lockout, so cron is not the deadline enforcement mechanism. Logs include job start, completion results and failures. See [backend operations notes](apps/backend/README.md).
+Start with eligible active subscriptions and their scheduled quantities. Adjust for confirmed skips, pauses, new sign-ups and add-ons before cutoff. Use recent weekday-level demand and known festival or local-event adjustments as planning inputs, with Admin override for exceptional days. Keep the forecast and the final locked demand sheet distinct so that late changes do not silently alter the procurement and rider plan.
 
-In-process scheduling runs only while the backend process is running. Keep the backend process alive in hosted environments; for this assignment, one continuously running backend instance is sufficient. A managed scheduler can replace the in-process trigger in production. The protected internal trigger endpoints remain available but are not required for normal scheduling.
+### 5. Which feature most reduces wastage?
 
-## Eight business questions and adopted answers
+The cutoff-driven demand sheet is the highest-impact operational control. It consolidates active subscriptions and timely changes into a next-day quantity before procurement and route loading. Skips and pauses reduce planned quantities before the cutoff, while the locked sheet gives the team one operational source of truth. Better forecasting can improve the estimate further, but reliable capture of customer intent is the foundation.
 
-These questions summarize decisions supplied for this project; they are not additional business rules.
+### 6. What single metric belongs at the top of the Admin home?
 
-1. **When do subscription changes take effect?** Before 20:00 IST, tomorrow; at or after cutoff, the day after tomorrow.
-2. **When are daily deliveries expected?** The operating delivery cycle is 04:00–07:00 in the configured business timezone (default `Asia/Kolkata`).
-3. **What happens to an open stop at rider lockout?** It becomes Not Delivered with `missed delivery window`; the customer is not charged.
-4. **How are late offline delivery actions handled?** They enter Admin review and do not debit until approved; server receipt time is authoritative.
-5. **How is a customer assigned to a rider?** Admin-managed customer-to-rider/route mappings are snapshotted onto generated orders; there is no geographic optimization.
-6. **When is wallet eligibility checked?** At the scheduled generation cutoff. A positive balance qualifies one delivery, including the agreed grace delivery; zero or negative balance does not qualify.
-7. **When is an order charged?** Only after successful delivery, for the full net payable. Not Delivered and zero-pay orders create no debit.
-8. **How are offers applied?** The backend decides eligibility and applies at most one qualifying offer; clients do not submit authoritative discounts.
+**On-time delivery completion rate**: successful deliveries completed within the 04:00–07:00 IST window divided by deliveries due that day. It summarizes whether the operation fulfilled its core promise and helps Admin quickly identify route or execution problems. The rate should be accompanied by the underlying due, delivered and Not Delivered counts so the percentage is actionable.
 
-## Key assumptions
+### 7. What retention offer or game mechanic would you use, and how would you prevent abuse?
 
-- The seeded people, routes and balances are fictional demonstration records.
-- Business dates and cutoffs come from persisted backend settings; the defaults are `Asia/Kolkata`, 20:00 and 07:00.
-- MongoDB runs as a replica set so transactional operations are available.
+Use delivery streak milestones with a clearly displayed wallet reward. The backend evaluates eligible successful delivery dates and issues each milestone reward idempotently, subject to configured limits. Skipped and paused dates preserve a streak; a finalized Not Delivered outcome breaks it. Eligibility is tied to the account/phone and reward history, with rate limits and server-side checks. Production use should add verified phone authentication and stronger abuse controls; the assignment OTP is only a demo mechanism.
 
-## Hosted access, AI disclosure and limitations
+### 8. What did you cut, and what would you build with one more week?
 
-- **Deployment status:** Not deployed. Hosted API URL: **Pending**. Android APK link: **Pending**. No deployment URL or hosted account details were supplied, so none are published here.
-- **AI-use disclosure:** AI assistance was used for engineering planning, implementation support and documentation. The project lead is responsible for reviewing and accepting the resulting work.
-- **Scheduling limitation:** In-process cron does not run while the backend is stopped. It is not a distributed scheduler for multiple independent backend processes.
-- **Database limitation:** MongoDB transactions require a replica set or compatible managed MongoDB deployment.
-- **Demo limitation:** Authentication uses a fixed assignment OTP; it is not an SMS delivery system.
+The assignment prioritizes the end-to-end subscription, wallet, delivery and Admin workflows. Advanced geographic route optimization, production SMS/OTP delivery, complete physical inventory reconciliation and a broader referral campaign are outside the delivered scope. With one more week, I would harden edge cases around offline synchronization and Admin review, improve operational reporting and reconciliation, and add stronger production authentication and monitoring before expanding integrations.
 
-## Vacation pauses and delivery streaks
+## Assumptions and limitations
 
-Only successful deliveries on scheduled business dates increment a streak. A Not Delivered result breaks it. Paused vacation dates and individually skipped delivery dates preserve the streak and neither increment nor break it; dates without a scheduled delivery have no effect. A delivery pending Admin review has no streak effect until finalized. Streak reconciliation uses each order's business delivery date, so late Admin decisions are applied to the correct date. Rewards are issued only for enabled configured milestones and are idempotent.
+- Seeded customers, riders, routes, balances and transactions are fictional.
+- OTP `123456` is fixed for the assignment; no SMS is sent.
+- Razorpay uses Test Mode credentials only; no real money is collected.
+- The backend uses in-process scheduled jobs. They run only while the service process is awake. The hosted free service may sleep after inactivity, so the first request can take time to wake it and scheduled jobs do not execute while it is asleep.
+- MongoDB must support replica-set transactions.
+- The Android APK is built for internal distribution and is supplied separately from this repository.
 
-## Scope cuts and demo/submission flow
+## AI use
 
-The assignment implementation uses mock OTP rather than SMS, Razorpay Test Mode rather than live payments, fixed customer-to-rider route mappings rather than geographic optimization, and in-process jobs rather than a managed scheduler. Optional future integrations and production deployment are not represented as complete.
-
-For a local walkthrough: start MongoDB as a replica set, seed data, run the backend and Expo app, then sign in as the active consumer to inspect catalogue/subscription/calendar flows; sign in as the new consumer to verify the empty subscription state; use a Rider account to view stops and record delivery; and use Admin to inspect routes, customers, demand and operations. Fill in the hosted API URL and APK link above only after deployment/build verification, then include the setup and demo credentials with the submission.
-
-## Checks
-
-- `npm run typecheck`
-- `npm run build`
-- `npm test --workspace @worli-dairy/backend`
+AI assistance was used for engineering planning, implementation support, debugging and documentation. All project decisions, code review and final acceptance remain the responsibility of the project developer.
