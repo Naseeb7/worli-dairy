@@ -80,7 +80,6 @@ From the repository root:
 
 ```bash
 npm run typecheck --workspace @worli-dairy/mobile
-npx expo export --platform android
 ```
 
 See the [root README](../../README.md) for architecture, assignment decisions and the full demo overview. See the [backend README](../backend/README.md) for API configuration and seed instructions.
